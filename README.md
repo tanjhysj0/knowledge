@@ -6,7 +6,7 @@
 
 - **前端**: React (Vite) + TypeScript
 - **后端**: Python 3.11 + FastAPI
-- **AI 框架**: LlamaIndex
+- **RAG / Agent 编排**: 自研六路混合检索管线（Dense / BM25 / 实体 / 事件 / 章节 / 图谱）+ LangGraph（Evidence Agent 证据循环）
 - **向量存储**: PostgreSQL pgvector（#71 自 Milvus 迁移）
 - **关系数据库**: PostgreSQL
 - **嵌入模型**: BAAI/bge-m3（Infinity 独立服务，容器内常驻）
