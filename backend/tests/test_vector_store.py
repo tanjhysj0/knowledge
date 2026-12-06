@@ -286,6 +286,72 @@ class TestInsert:
         service._ensure_chunks_table.assert_called_once()
 
 
+class TestInsertMany:
+    """``insert_many`` 批量写入多文档单 chunk 向量（评测导入用）。"""
+
+    def test_insert_many_executes_and_commits(self):
+        session = _FakeSession()
+        service, _, _ = _make_service(session=session)
+        service._ensure_chunks_table = MagicMock()
+
+        count = service.insert_many(
+            [
+                {
+                    "document_id": 1,
+                    "chunk_index": 0,
+                    "content": "c1",
+                    "embedding": [0.1] * 4,
+                },
+                {
+                    "document_id": 2,
+                    "chunk_index": 0,
+                    "content": "c2",
+                    "embedding": [0.2] * 4,
+                },
+            ]
+        )
+
+        assert count == 2
+        assert session.commits == 1
+        assert len(session.statements) == 1
+
+    def test_insert_many_empty_rows_is_noop(self):
+        service, _, _ = _make_service()
+        service._ensure_chunks_table = MagicMock()
+
+        assert service.insert_many([]) == 0
+        service._ensure_chunks_table.assert_not_called()
+
+    @pytest.mark.parametrize("table_dim", ["vector(1536)", "integer"])
+    def test_insert_many_rejects_incompatible_table_without_dropping_it(
+        self, table_dim
+    ):
+        """批量导入遇到维度未知或不匹配时失败，且不得删除已有向量表。"""
+        session = _FakeSession()
+        service, engine, _ = _make_service(
+            table_dim=table_dim, session=session
+        )
+        service._create_chunks_table = MagicMock()
+        rows = [
+            {
+                "document_id": 1,
+                "chunk_index": 0,
+                "content": "c1",
+                "embedding": [0.1] * 1024,
+            }
+        ]
+
+        with _patch_has_table(service):
+            with pytest.raises(ValueError, match="维度"):
+                service.insert_many(rows)
+
+        assert all(
+            "DROP TABLE" not in sql for sql in engine.begin_conn.driver_sqls
+        )
+        assert session.statements == []
+        assert session.commits == 0
+
+
 class TestSearch:
     """``search`` 走 pgvector COSINE 相似度路径。"""
 

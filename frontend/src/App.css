@@ -291,6 +291,25 @@
   color: #c62828;
 }
 
+/* 当前索引使用的词嵌入模型徽标（重建索引时可更换） */
+.doc-embedding-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 400;
+  vertical-align: middle;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+/* 原配置已被删除：仍展示历史模型名，但提示需重新选择 */
+.doc-embedding-badge-missing {
+  background: #fff3e0;
+  color: #b26a00;
+}
+
 /* #64：索引处理进度条（status=processing 时展示） */
 .doc-item-progress {
   display: flex;

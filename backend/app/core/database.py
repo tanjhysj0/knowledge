@@ -53,6 +53,9 @@ async def init_db():
     try:
         engine = get_engine()
         # #66：混合检索辅助索引表随 create_all 建表（import 即注册到 metadata）。
+        # 文档/会话/消息模型也需显式导入：评测 CLI 等不经过 API 路由的入口
+        # 直接调用 init_db 时，否则 Base.metadata 缺少 documents 等表。
+        from app.models.document import ChatMessage, Conversation, Document  # noqa: F401
         from app.models.retrieval_index import (  # noqa: F401
             Bm25Chunk,
             ChapterAnchor,
@@ -66,6 +69,8 @@ async def init_db():
         # 模型配置表（model_profiles）与密钥表（model_profile_secrets）。
         from app.models.model_profile import ModelProfile  # noqa: F401
         from app.models.model_secret import ModelProfileSecret  # noqa: F401
+        # 词嵌入配置独立建表，仅供后台管理，不影响现有向量运行时。
+        from app.models.embedding_profile import EmbeddingProfile  # noqa: F401
 
         async with engine.begin() as conn:
             # #71：dense 向量存储迁至 pgvector——扩展必须先于 create_all：
@@ -78,6 +83,28 @@ async def init_db():
                 "CREATE INDEX IF NOT EXISTS ix_vector_chunks_embedding "
                 "ON vector_chunks USING hnsw (embedding vector_cosine_ops)"
             )
+            # 模型配置改为单选：新增 model 列，回填旧 models 列表首项后删除旧列。
+            # create_all 只建表不补列，故先无条件补列；旧库才有 models 列时再回填并删除。
+            for table in ("model_profiles", "embedding_profiles"):
+                await conn.exec_driver_sql(
+                    f"ALTER TABLE {table} "
+                    f"ADD COLUMN IF NOT EXISTS model VARCHAR(255) NOT NULL DEFAULT ''"
+                )
+                await conn.exec_driver_sql(
+                    f"""
+                    DO $$
+                    BEGIN
+                        IF EXISTS (
+                            SELECT 1 FROM information_schema.columns
+                            WHERE table_name = '{table}' AND column_name = 'models'
+                        ) THEN
+                            UPDATE {table}
+                            SET model = COALESCE(NULLIF(model, ''), models->>0, '');
+                            ALTER TABLE {table} DROP COLUMN models;
+                        END IF;
+                    END $$;
+                    """
+                )
             # #70：旧 settings 单行表已迁移入 llm_models（#68），启动时删除
             # 遗留物理表（幂等；存量数据库清理，新库无此表也不报错）。
             await conn.exec_driver_sql("DROP TABLE IF EXISTS settings")
@@ -117,6 +144,15 @@ async def init_db():
             await conn.exec_driver_sql(
                 "ALTER TABLE documents "
                 "ADD COLUMN IF NOT EXISTS error_message TEXT"
+            )
+            # 重建索引：记录每条小说当前使用的词嵌入模型与配置来源。
+            await conn.exec_driver_sql(
+                "ALTER TABLE documents "
+                "ADD COLUMN IF NOT EXISTS embedding_model VARCHAR(255)"
+            )
+            await conn.exec_driver_sql(
+                "ALTER TABLE documents "
+                "ADD COLUMN IF NOT EXISTS embedding_profile_id VARCHAR(36)"
             )
             # #52：conversations 表补齐客户端隔离与小说绑定两列；
             # 存量会话 client_id 补齐为 'default'、document_id 保持 NULL。
@@ -182,10 +218,10 @@ async def _migrate_llm_models(conn) -> None:
         name = model_name or base_url or provider_type
         await conn.exec_driver_sql(
             f"INSERT INTO model_profiles "
-            f"(id, name, base_url, models, secret_kind, secret_ref, "
+            f"(id, name, base_url, model, secret_kind, secret_ref, "
             f"is_default, created_at, updated_at) VALUES ("
             f"'{pid}', '{_sql_escape(name)}', '{_sql_escape(base_url or '')}', "
-            f"CAST('{json.dumps([model_name] if model_name else [])}' AS jsonb), "
+            f"'{_sql_escape(model_name or '')}', "
             f"'keychain', '{ref}', "
             f"{'true' if is_default else 'false'}, now(), now())"
         )

@@ -16,6 +16,10 @@ export interface Document {
   progress: number;
   // #63：索引处理失败原因；成功/存量记录为 null。
   error_message?: string | null;
+  // 当前索引使用的词嵌入模型名（索引成功时写回；存量记录为 null）。
+  embedding_model?: string | null;
+  // 当前索引使用的词嵌入配置 id；为空表示系统默认模型。
+  embedding_profile_id?: string | null;
 }
 
 export interface ChatMessage {
@@ -68,7 +72,8 @@ export interface ModelProfile {
   id: string;
   name: string;
   base_url: string;
-  models: string[];
+  // 单个模型名（后端契约为单选）。
+  model: string;
   secret_kind: ModelSecretKind;
   secret_ref: string;
   is_default: boolean;
@@ -79,7 +84,7 @@ export interface ModelProfile {
 export interface ModelProfileCreate {
   name: string;
   base_url: string;
-  models: string[];
+  model: string;
   secret_kind: ModelSecretKind;
   secret_ref: string;
   api_key: string;
@@ -89,7 +94,7 @@ export interface ModelProfileCreate {
 export interface ModelProfileUpdate {
   name?: string;
   base_url?: string;
-  models?: string[];
+  model?: string;
   secret_ref?: string;
   // 留空 = 保持原值（与后端语义一致）
   api_key?: string;

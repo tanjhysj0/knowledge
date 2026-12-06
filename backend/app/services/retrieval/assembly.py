@@ -12,7 +12,7 @@ settings 开关字段名（``switch``）均由检索器类自描述；本层登�
 
 #73 起将在此层叠加接入层策略白名单过滤；settings 开关始终只在此层生效。
 """
-from typing import Dict, List, Type
+from typing import Dict, Iterable, List, Optional, Type
 
 from app.core.config import get_settings
 from app.services.retrieval import Retriever
@@ -35,15 +35,23 @@ _RETRIEVER_CLASSES: List[Type[Retriever]] = [
 ]
 
 
-def build_retrievers() -> Dict[str, Retriever]:
+def build_retrievers(
+    only: Optional[Iterable[str]] = None,
+) -> Dict[str, Retriever]:
     """按 settings 开关从实现集过滤组装检索器集合。
 
     key 取自检索器自描述的 ``strategy`` 名，开关字段名取各检索器自描述的
     ``switch`` 属性；entity/event 索引缺失不影响构建（检索器内部会降级为
     空结果）。
+
+    ``only`` 可选限定策略名集合（评测消融/按需装配）：先按 ``only`` 过滤，
+    再叠加 settings 开关；``None`` 等价于不过滤。
     """
+    allowed = set(only) if only is not None else None
     retrievers: Dict[str, Retriever] = {}
     for cls in _RETRIEVER_CLASSES:
+        if allowed is not None and cls.strategy not in allowed:
+            continue
         if not getattr(settings, cls.switch, True):
             continue
         retrievers[cls.strategy] = cls()

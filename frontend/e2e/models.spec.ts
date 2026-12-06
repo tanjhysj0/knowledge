@@ -61,7 +61,7 @@ cleanupTest.describe('模型配置页（对齐 Euler ModelProfiles）', () => {
     await expect(rowWithModel(page, modelName)).toBeVisible({ timeout: 5_000 });
   });
 
-  cleanupTest('内置服务商（DeepSeek）：Base URL 预填，回车输入模型后可创建', async ({ page }) => {
+  cleanupTest('内置服务商（DeepSeek）：Base URL 预填，直接输入模型后可创建', async ({ page }) => {
     const modelName = `e2e-deepseek-${SUFFIX}`;
     await page.goto('/settings');
     await page.waitForSelector('h2');
@@ -73,16 +73,14 @@ cleanupTest.describe('模型配置页（对齐 Euler ModelProfiles）', () => {
     await expect(page.locator('[data-testid="base-url-input"]')).toHaveCount(0);
 
     await page.locator('[data-testid="api-key-input"]').fill('sk-e2e');
-    // 直接键入模型 ID 后回车（不依赖网络拉取）。
-    const modelsInput = page.locator('[data-testid="models-input"]');
-    await modelsInput.fill(modelName);
-    await modelsInput.press('Enter');
+    // 单模型：直接键入模型 ID 即可保存，无需回车（不依赖网络拉取）。
+    await page.locator('[data-testid="models-input"]').fill(modelName);
     await page.locator('[data-testid="save-profile-button"]').click();
 
     await expect(rowWithModel(page, modelName)).toBeVisible({ timeout: 5_000 });
   });
 
-  cleanupTest('编辑既有配置应更新模型列表', async ({ page }) => {
+  cleanupTest('编辑既有配置应更新模型', async ({ page }) => {
     const modelName = `e2e-edit-${SUFFIX}`;
     const editedName = `${modelName}-v2`;
     await page.goto('/settings');
@@ -93,19 +91,15 @@ cleanupTest.describe('模型配置页（对齐 Euler ModelProfiles）', () => {
     await page.locator('[data-testid="provider-card"][data-provider-key="custom"]').click();
     await page.locator('[data-testid="base-url-input"]').fill('https://api.edit-e2e.example.com/v1');
     await page.locator('[data-testid="api-key-input"]').fill('sk-e2e');
-    const modelsInput = page.locator('[data-testid="models-input"]');
-    await modelsInput.fill(modelName);
-    await modelsInput.press('Enter');
+    await page.locator('[data-testid="models-input"]').fill(modelName);
     await page.locator('[data-testid="save-profile-button"]').click();
     await expect(rowWithModel(page, modelName)).toBeVisible({ timeout: 5_000 });
 
-    // 编辑：在原模型基础上追加一个模型后保存。
+    // 编辑：把原有模型整体替换为新模型后保存（单模型覆盖语义）。
     const row = rowWithModel(page, modelName);
     await row.locator('button:has-text("编辑")').click();
     await expect(page.locator('[data-testid="models-input"]')).toBeVisible();
-    const editInput = page.locator('[data-testid="models-input"]');
-    await editInput.fill(editedName);
-    await editInput.press('Enter');
+    await page.locator('[data-testid="models-input"]').fill(editedName);
     await page.locator('[data-testid="save-profile-button"]').click();
 
     await expect(rowWithModel(page, editedName)).toBeVisible({ timeout: 5_000 });
@@ -122,9 +116,7 @@ cleanupTest.describe('模型配置页（对齐 Euler ModelProfiles）', () => {
       await page.locator('[data-testid="provider-card"][data-provider-key="custom"]').click();
       await page.locator('[data-testid="base-url-input"]').fill(`https://api.${model}.example.com/v1`);
       await page.locator('[data-testid="api-key-input"]').fill('sk-e2e');
-      const input = page.locator('[data-testid="models-input"]');
-      await input.fill(model);
-      await input.press('Enter');
+      await page.locator('[data-testid="models-input"]').fill(model);
       await page.locator('[data-testid="save-profile-button"]').click();
       await expect(rowWithModel(page, model)).toBeVisible({ timeout: 5_000 });
     };
@@ -152,7 +144,6 @@ cleanupTest.describe('模型配置页（对齐 Euler ModelProfiles）', () => {
     await page.locator('[data-testid="api-key-input"]').fill('sk-e2e');
     const input = page.locator('[data-testid="models-input"]');
     await input.fill(target);
-    await input.press('Enter');
     await page.locator('[data-testid="save-profile-button"]').click();
     await expect(rowWithModel(page, target)).toBeVisible({ timeout: 5_000 });
 

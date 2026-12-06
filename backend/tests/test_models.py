@@ -19,7 +19,7 @@ from app.services.model_profile import (
     ModelProfileInvalidInputError,
     ModelProfileNotFoundError,
     ModelListUnavailableError,
-    normalize_models,
+    normalize_model,
 )
 
 
@@ -131,7 +131,7 @@ class _FakeDb:
                 "id": pending.id,
                 "name": pending.name,
                 "base_url": pending.base_url,
-                "models": list(pending.models or []),
+                "model": pending.model,
                 "secret_kind": pending.secret_kind,
                 "secret_ref": pending.secret_ref,
                 "is_default": bool(pending.is_default),
@@ -193,7 +193,7 @@ def _make(**kw):
     base = dict(
         name="默认",
         base_url="https://api.openai.com/v1",
-        models=["gpt-4o"],
+        model="gpt-4o",
         api_key="sk-1",
     )
     base.update(kw)
@@ -203,9 +203,10 @@ def _make(**kw):
 # ----------------- 测试 -----------------
 
 
-class TestNormalizeModels:
-    def test_trim_dedupe_keep_order(self):
-        assert normalize_models([" b ", "a", "b", "", "a"]) == ["b", "a"]
+class TestNormalizeModel:
+    def test_trim(self):
+        assert normalize_model(" gpt-4o ") == "gpt-4o"
+        assert normalize_model(None) == ""
 
 
 class TestCreateProfile:
@@ -214,7 +215,7 @@ class TestCreateProfile:
         fake, captured = db
         resp = await svc.create_profile(fake, _make())
         assert resp.is_default is True
-        assert resp.models == ["gpt-4o"]
+        assert resp.model == "gpt-4o"
         assert resp.secret_kind == "keychain"
         assert resp.secret_ref == f"profile/{resp.id}"
         assert not hasattr(resp, "api_key")
@@ -225,7 +226,7 @@ class TestCreateProfile:
     async def test_second_not_default(self, db):
         fake, _ = db
         await svc.create_profile(fake, _make(name="一"))
-        second = await svc.create_profile(fake, _make(name="二", models=["gpt-4o-mini"]))
+        second = await svc.create_profile(fake, _make(name="二", model="gpt-4o-mini"))
         assert second.is_default is False
         rows = await svc.list_profile_rows(fake)
         assert rows[0].is_default is True and rows[0].name == "一"
@@ -241,10 +242,10 @@ class TestCreateProfile:
         assert rows[0].name == "二"
 
     @pytest.mark.asyncio
-    async def test_missing_models_rejected(self, db):
+    async def test_missing_model_rejected(self, db):
         fake, _ = db
         with pytest.raises(ModelProfileInvalidInputError):
-            await svc.create_profile(fake, _make(models=[]))
+            await svc.create_profile(fake, _make(model=""))
 
     @pytest.mark.asyncio
     async def test_keychain_requires_api_key(self, db):
@@ -336,16 +337,14 @@ class TestDeleteAndDefault:
 
 class TestSyncRuntime:
     @pytest.mark.asyncio
-    async def test_runtime_uses_openai_and_first_model(self, db):
+    async def test_runtime_uses_openai_and_single_model(self, db):
         fake, captured = db
-        await svc.create_profile(
-            fake, _make(name="一", models=["gpt-4o-mini", "gpt-4o"])
-        )
+        await svc.create_profile(fake, _make(name="一", model="gpt-4o-mini"))
         await svc.sync_runtime_from_db(fake)
         rt = captured["runtime"]
         assert rt is not None
         assert rt.provider_type == "openai"
-        assert rt.model_name == "gpt-4o-mini"  # 第一个
+        assert rt.model_name == "gpt-4o-mini"
         assert rt.api_key == "sk-1"
 
 

@@ -60,8 +60,11 @@ class HybridRetrievalPipeline:
         fused_top_n: Optional[int] = None,
         max_iterations: Optional[int] = None,
         strategies: Optional[List[str]] = None,
+        strict: bool = False,
     ):
         self._retrievers = retrievers
+        # 正式评测需要看到单路真实异常；线上仍保持单路失败降级。
+        self._strict = strict
         # #75：调用方白名单（``None`` 不限定）；与注入集合 / Planner 建议
         # 取交集，证据循环补充检索复用 ``_run_hybrid_queries`` 自动继承。
         self._strategies = set(strategies) if strategies is not None else None
@@ -148,6 +151,8 @@ class HybridRetrievalPipeline:
                 elapsed_ms(start),
                 exc,
             )
+            if self._strict:
+                raise
             return []
         logger.info(
             "[perf] strategy=%s query=%.40r hits=%d ms=%.1f",

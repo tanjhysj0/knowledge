@@ -18,7 +18,7 @@ from app.core.database import get_session_maker
 from app.models.document import Document
 from app.models.schemas import DocumentResponse, PaginatedDocumentsResponse
 from app.services.chunker import TextChunker
-from app.services.embedding import get_embedding_provider
+from app.services.embedding import EmbeddingProvider, get_embedding_provider
 from app.services.parser import DocumentParser
 from app.services.vector_store import VectorStoreService
 
@@ -34,8 +34,16 @@ class DocumentNotFoundError(DocumentServiceError):
     """请求的文档不存在。"""
 
 
-class DocumentNotFailedError(DocumentServiceError):
-    """重试索引目标不是 failed 状态（#65）。"""
+class DocumentBusyError(DocumentServiceError):
+    """小说正在索引中，暂不可重建（避免并发写同一份向量）。"""
+
+
+class EmbeddingProfileInvalidError(DocumentServiceError):
+    """重建索引所选词嵌入配置不存在或不可用。"""
+
+
+class EmbeddingDimensionMismatchError(DocumentServiceError):
+    """所选词嵌入模型的向量维度与现有索引不一致。"""
 
 
 class DocumentParseError(DocumentServiceError):
@@ -270,14 +278,13 @@ async def _chunk_text(text_content: str) -> List[str]:
     return await loop.run_in_executor(None, chunker.chunk, text_content)
 
 
-async def _embed_chunks(chunks: List[str]) -> List[List[float]]:
+async def _embed_chunks(
+    chunks: List[str], provider: EmbeddingProvider
+) -> List[List[float]]:
     """生成 chunks 的 embedding；异常翻译为 :class:`DocumentEmbeddingError`。"""
-    embedding_provider = get_embedding_provider()
     loop = asyncio.get_running_loop()
     try:
-        return await loop.run_in_executor(
-            None, embedding_provider.embed_texts, chunks
-        )
+        return await loop.run_in_executor(None, provider.embed_texts, chunks)
     except Exception as exc:
         raise DocumentEmbeddingError(f"Failed to generate embeddings: {exc}") from exc
 
@@ -311,14 +318,112 @@ async def _save_document_text(document_id: int, text_content: str) -> None:
         raise DocumentStoreError(f"Failed to store document text: {exc}") from exc
 
 
+def _current_vector_dim() -> int:
+    """现有 ``vector_chunks`` 列的实际维度；表未建立时回退配置维度。"""
+    try:
+        dim = VectorStoreService(dim=settings.embedding_dim).existing_dim()
+    except Exception:  # noqa: BLE001 — 维度探测失败按配置维度处理
+        return settings.embedding_dim
+    return dim or settings.embedding_dim
+
+
+async def _resolve_index_provider(
+    db: AsyncSession,
+    embedding_profile_id: Optional[str],
+    *,
+    e2e_mock: bool,
+) -> tuple[EmbeddingProvider, str, Optional[str]]:
+    """确定本次索引使用的 embedding provider 与模型名。
+
+    未指定配置时沿用全局 provider（settings 决定的运行模型）。指定配置时
+    按配置构造一次性远端 provider（不改变全局单例）；E2E（``e2e_mock``）
+    下不访问真实服务商，沿用全局 provider 生成确定性向量，仅记录所选
+    配置的模型名。
+
+    返回 ``(provider, 模型名, 配置 id)``；配置不存在抛
+    :class:`EmbeddingProfileInvalidError`。
+    """
+    if embedding_profile_id:
+        from app.services import embedding_profile as embedding_profile_service
+
+        row = await embedding_profile_service.get_profile_row(db, embedding_profile_id)
+        if row is None:
+            raise EmbeddingProfileInvalidError(
+                f"词嵌入配置 {embedding_profile_id} 不存在"
+            )
+        if e2e_mock:
+            return get_embedding_provider(), row.model or "", row.id
+        # 维度读取走同步连接，丢到线程池避免阻塞事件循环。
+        loop = asyncio.get_running_loop()
+        dim = await loop.run_in_executor(None, _current_vector_dim)
+        provider = await embedding_profile_service.build_index_provider(
+            db, row, dim=dim
+        )
+        return provider, row.model or "", row.id
+
+    provider = get_embedding_provider()
+    model_name = getattr(provider, "model_name", None) or settings.embedding_model
+    return provider, model_name or "", None
+
+
+async def validate_rebuild_embedding(
+    db: AsyncSession, embedding_profile_id: str, *, e2e_mock: bool = False
+) -> None:
+    """重建索引前校验所选词嵌入配置（存在性与向量维度一致性）。
+
+    向量表维度全局唯一：所选模型维度必须与现有 ``vector_chunks`` 列一致，
+    否则写入会触发删表重建、清空全部小说的向量。维度不同抛
+    :class:`EmbeddingDimensionMismatchError`（路由层转 400）。
+    """
+    from app.services import embedding_profile as embedding_profile_service
+    from app.services.model_profile import (
+        ModelProfileInvalidInputError,
+        ModelProfileNotFoundError,
+        ModelProfileSecretError,
+    )
+
+    if e2e_mock:
+        # E2E 不真实调用服务商端点：只校验配置存在，维度由全局 provider 保证。
+        row = await embedding_profile_service.get_profile_row(db, embedding_profile_id)
+        if row is None:
+            raise EmbeddingProfileInvalidError(
+                f"词嵌入配置 {embedding_profile_id} 不存在"
+            )
+        return
+
+    try:
+        dim = await embedding_profile_service.probe_profile_dimension(
+            db, embedding_profile_id
+        )
+    except ModelProfileNotFoundError as exc:
+        raise EmbeddingProfileInvalidError(str(exc)) from exc
+    except (ModelProfileInvalidInputError, ModelProfileSecretError) as exc:
+        raise EmbeddingProfileInvalidError(str(exc)) from exc
+
+    # 向量列维度读取走同步连接，丢到线程池避免阻塞事件循环。
+    loop = asyncio.get_running_loop()
+    current_dim = await loop.run_in_executor(None, _current_vector_dim)
+    if dim != current_dim:
+        raise EmbeddingDimensionMismatchError(
+            f"所选模型输出 {dim} 维向量，与现有索引 {current_dim} 维不一致，"
+            "请选择维度相同的模型"
+        )
+
+
 async def _process_document_index(
-    db: AsyncSession, document_id: int, e2e_mock: bool = False
+    db: AsyncSession,
+    document_id: int,
+    e2e_mock: bool = False,
+    embedding_profile_id: Optional[str] = None,
 ) -> None:
     """后台索引主流程：解析 → 分块 → embedding → 向量写入，逐阶段写回进度。
 
-    成功：``ready``/100；失败：``failed`` + ``error_message``。小说在
-    处理中被删除时静默退出（忽略任务结果），刚写入的向量一并清理，
-    不产生孤儿数据（#63）。
+    成功：``ready``/100 并记录本次使用的词嵌入模型；失败：``failed`` +
+    ``error_message``。小说在处理中被删除时静默退出（忽略任务结果），刚写入
+    的向量一并清理，不产生孤儿数据（#63）。
+
+    ``embedding_profile_id`` 为重建时所选的词嵌入配置（None 表示沿用当前
+    运行模型）。
 
     #80：``e2e_mock=True`` 时图谱抽取使用 :class:`MockLLMProvider`
     （由路由层解析 ``X-E2E-Test`` 头透传），保证 E2E 下图数据确定性可断言。
@@ -333,6 +438,9 @@ async def _process_document_index(
     )
 
     try:
+        provider, model_name, profile_id = await _resolve_index_provider(
+            db, embedding_profile_id, e2e_mock=e2e_mock
+        )
         text_content = await _parse_text(document.file_path, document.file_type)
         if not text_content or not text_content.strip():
             raise DocumentEmptyError(
@@ -348,7 +456,7 @@ async def _process_document_index(
         document.chunk_count = len(chunks)
         await _update_progress(db, document, progress=PROGRESS_CHUNKED)
 
-        embeddings = await _embed_chunks(chunks)
+        embeddings = await _embed_chunks(chunks, provider)
         await _update_progress(db, document, progress=PROGRESS_EMBEDDED)
 
         await _insert_vectors(document_id, chunks, embeddings)
@@ -390,14 +498,23 @@ async def _process_document_index(
         _delete_vectors_quietly(document_id)
         return
 
+    # 记录本次索引实际使用的词嵌入模型（列表逐条展示）。
+    document.embedding_model = model_name
+    document.embedding_profile_id = profile_id
     await _update_progress(db, document, status="ready", progress=100)
 
 
-async def process_document_index(document_id: int, e2e_mock: bool = False) -> None:
+async def process_document_index(
+    document_id: int,
+    e2e_mock: bool = False,
+    embedding_profile_id: Optional[str] = None,
+) -> None:
     """后台任务入口：用独立 DB 会话完成索引处理（#63）。
 
     #80：``e2e_mock`` 由路由层解析 ``X-E2E-Test`` 头透传，使 E2E 下
     图谱抽取走 MockLLMProvider（确定性三元组）。
+
+    ``embedding_profile_id`` 为重建时所选的词嵌入配置，透传给主流程。
 
     会话级异常不向外传播（后台任务无调用方）：记录日志，残留的
     ``processing`` 状态由启动恢复重置并重新入队。
@@ -405,39 +522,51 @@ async def process_document_index(document_id: int, e2e_mock: bool = False) -> No
     session_maker = get_session_maker()
     try:
         async with session_maker() as db:
-            await _process_document_index(db, document_id, e2e_mock=e2e_mock)
+            await _process_document_index(
+                db,
+                document_id,
+                e2e_mock=e2e_mock,
+                embedding_profile_id=embedding_profile_id,
+            )
     except Exception as exc:  # noqa: BLE001 — 后台任务兜底
         logger.exception("document %s background indexing failed: %s", document_id, exc)
 
 
 async def requeue_document_index(
-    db: AsyncSession, document_id: int
+    db: AsyncSession,
+    document_id: int,
+    *,
+    embedding_profile_id: Optional[str] = None,
 ) -> Document:
-    """重试索引（#65）：failed 小说重置为 pending，由调用方重新入队。
+    """重建索引：非处理中的小说重置为 pending，由调用方重新入队。
 
-    仅 ``failed`` 状态可重试，其余状态抛 :class:`DocumentNotFailedError`；
-    重置前尽力清理失败残留的向量（如写入中途的半成品条目），并清空
-    error_message 与 chunk_count，与首次上传共用同一后台处理链路。
+    只有 ``processing`` 状态拒绝重建（抛 :class:`DocumentBusyError`），
+    避免两条处理链路并发写同一份向量；``ready``/``failed``/``pending``
+    均可重建。
+
+    重置前尽力清理旧索引（向量、辅助索引、图谱），并清空
+    ``error_message`` 与 ``chunk_count``；``embedding_profile_id`` 为本次
+    重建所选的词嵌入配置（None 表示沿用系统当前模型），立即落库以便列表
+    在 pending 阶段展示目标模型。
     """
     document = await _load_document(db, document_id)
     if document is None:
         raise DocumentNotFoundError("Document not found")
-    if document.status != "failed":
-        raise DocumentNotFailedError(
-            f"Document is {document.status}, only failed documents can be re-indexed"
-        )
+    if document.status == "processing":
+        raise DocumentBusyError("文档正在索引中，请稍后重建")
 
-    # 重试前清除失败残留：半写入的向量条目一并清理，避免重复数据（#65）。
+    # 重建前清除旧索引：半写入/过期的向量与辅助索引一并清理，避免重复数据。
     _delete_vectors_quietly(document_id)
-    # #66：辅助索引（BM25/章节/实体/事件）随失败残留一并清理，重建时重写。
+    # #66：辅助索引（BM25/章节/实体/事件）随重建一并清理，重建时重写。
     await _clear_metadata_indexes_quietly(db, document_id)
-    # #80：图数据随失败残留一并清理，重建时重写。
+    # #80：图数据随重建一并清理，重建时重写。
     await _clear_graph_indexes_quietly(db, document_id)
 
     document.status = "pending"
     document.progress = 0
     document.error_message = None
     document.chunk_count = 0
+    document.embedding_profile_id = embedding_profile_id
     await db.commit()
     await db.refresh(document)
 

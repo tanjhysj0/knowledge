@@ -22,9 +22,15 @@ class DenseRetriever:
     # #79：settings 开关字段名自描述（装配层按类属性过滤，无独立映射表）。
     switch = "retrieval_dense_enabled"
 
-    def __init__(self, vector_store: Optional[VectorStoreService] = None):
+    def __init__(
+        self,
+        vector_store: Optional[VectorStoreService] = None,
+        strict: bool = False,
+    ):
         # 底层存储可注入（单测 mock）；默认每次构造新实例与旧行为一致。
         self._vector_store = vector_store or VectorStoreService()
+        # 线上默认降级；评测装配会开启严格模式以保留真实失败状态。
+        self.strict = strict
 
     def _search_sync(
         self,
@@ -42,7 +48,9 @@ class DenseRetriever:
             if getattr(provider, "is_mock", False) is True:
                 return []
             query_vectors = provider.embed_texts([query])
-        except Exception:  # noqa: BLE001 — embedding 不可用时降级为空
+        except Exception:  # noqa: BLE001 — 线上降级，评测严格上抛
+            if self.strict:
+                raise
             return []
 
         if not query_vectors:
@@ -54,7 +62,9 @@ class DenseRetriever:
                 limit=top_k,
                 document_ids=document_ids or None,
             )
-        except Exception:  # noqa: BLE001 — 向量存储不可用时降级为空
+        except Exception:  # noqa: BLE001 — 线上降级，评测严格上抛
+            if self.strict:
+                raise
             return []
 
         hits: List[RetrievalHit] = []
@@ -79,8 +89,14 @@ class DenseRetriever:
         document_ids: Optional[List[int]] = None,
         top_k: int = 5,
     ) -> List[RetrievalHit]:
-        """异步检索：同步阻塞的 embedding/向量调用丢到默认 executor。"""
+        """异步检索；取消时等待已启动的同步线程结束，避免隐藏并发。"""
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
+        operation = loop.run_in_executor(
             None, self._search_sync, query, document_ids, top_k
         )
+        try:
+            return await asyncio.shield(operation)
+        except asyncio.CancelledError:
+            # 已运行的线程无法强制取消，先排空再把取消传播给上层。
+            await asyncio.gather(operation, return_exceptions=True)
+            raise

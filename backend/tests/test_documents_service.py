@@ -13,14 +13,17 @@ from app.services import documents as document_service
 from app.services.documents import (
     CoverTooLargeError,
     CoverTypeError,
+    DocumentBusyError,
     DocumentChunkError,
     DocumentEmbeddingError,
     DocumentEmptyError,
     DocumentNotFoundError,
-    DocumentNotFailedError,
     DocumentParseError,
     DocumentTitleError,
+    EmbeddingDimensionMismatchError,
+    EmbeddingProfileInvalidError,
     _process_document_index,
+    _resolve_index_provider,
     delete_document,
     get_document,
     list_documents,
@@ -29,6 +32,7 @@ from app.services.documents import (
     requeue_document_index,
     update_document,
     upload_document,
+    validate_rebuild_embedding,
 )
 
 
@@ -590,6 +594,7 @@ class TestProcessDocumentIndex:
             document_service.VectorStoreService, "__init__", return_value=None
         ):
             mock_provider = MagicMock()
+            mock_provider.model_name = "test-embedding"
             if embed_error is not None:
                 mock_provider.embed_texts = MagicMock(side_effect=embed_error)
             else:
@@ -617,6 +622,8 @@ class TestProcessDocumentIndex:
         assert doc.progress == 100
         assert doc.chunk_count == 2
         assert doc.error_message is None
+        # 索引成功时记录本次实际使用的词嵌入模型（列表展示用）。
+        assert doc.embedding_model == "test-embedding"
         # 进度单调推进：processing/5 → 25 → 50 → 75 → 95 → ready/100
         assert [p for _, p in db.progress_log] == [5, 25, 50, 75, 95, 100]
         assert db.progress_log[0][0] == "processing"
@@ -746,7 +753,7 @@ class TestProcessDocumentIndex:
 
 
 class TestRequeueDocumentIndex:
-    """#65：重试索引——failed 重置 pending，非 failed 拒绝，残留向量清理。"""
+    """重建索引：非处理中的小说均可重建，处理中拒绝，残留向量清理。"""
 
     @pytest.mark.asyncio
     async def test_failed_document_resets_to_pending_and_clears_residue(self):
@@ -773,6 +780,46 @@ class TestRequeueDocumentIndex:
         assert db.commits >= 1
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", ["ready", "pending"])
+    async def test_non_processing_status_can_be_rebuilt(self, status):
+        """就绪/排队中的小说也可重建：清空旧索引后重新走处理链路。"""
+        doc = _make_doc(status=status, progress=100, chunk_count=8)
+        db = _FakeAsyncSession(scalar_value=0, rows=[doc])
+
+        with patch.object(
+            document_service, "_delete_vectors_quietly"
+        ) as mock_cleanup:
+            result = await requeue_document_index(
+                db, document_id=5, embedding_profile_id="profile-1"
+            )
+
+        assert result is doc
+        assert doc.status == "pending"
+        assert doc.progress == 0
+        assert doc.chunk_count == 0
+        # 重建所选词嵌入配置立即落库，列表在 pending 阶段即可展示目标模型。
+        assert doc.embedding_profile_id == "profile-1"
+        mock_cleanup.assert_called_once_with(5)
+
+    @pytest.mark.asyncio
+    async def test_processing_document_raises_busy_without_reset(self):
+        """正在索引中的小说拒绝重建，避免两条处理链路并发写同一份向量。"""
+        doc = _make_doc(status="processing", progress=50)
+        db = _FakeAsyncSession(scalar_value=0, rows=[doc])
+
+        with patch.object(
+            document_service, "_delete_vectors_quietly"
+        ) as mock_cleanup:
+            with pytest.raises(DocumentBusyError):
+                await requeue_document_index(db, document_id=5)
+
+        # 拒绝时不做任何改动：状态/进度不变、不清理向量、不提交。
+        assert doc.status == "processing"
+        assert doc.progress == 50
+        mock_cleanup.assert_not_called()
+        assert db.commits == 0
+
+    @pytest.mark.asyncio
     async def test_missing_document_raises_not_found(self):
         db = _FakeAsyncSession(scalar_value=0, missing=True)
 
@@ -784,23 +831,153 @@ class TestRequeueDocumentIndex:
 
         mock_cleanup.assert_not_called()
 
+
+class TestRebuildEmbeddingSelection:
+    """重建索引的可选词嵌入配置：维度校验与 provider 解析。"""
+
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("status", ["pending", "processing", "ready"])
-    async def test_non_failed_status_raises_without_reset(self, status):
-        doc = _make_doc(status=status, progress=50)
-        db = _FakeAsyncSession(scalar_value=0, rows=[doc])
+    async def test_dimension_match_passes(self):
+        from app.services import embedding_profile as embedding_profile_service
+
+        db = _FakeAsyncSession()
+        with patch.object(
+            embedding_profile_service,
+            "probe_profile_dimension",
+            new=AsyncMock(return_value=1024),
+        ), patch.object(
+            document_service.VectorStoreService, "existing_dim", return_value=1024
+        ):
+            await validate_rebuild_embedding(db, "profile-1")
+
+    @pytest.mark.asyncio
+    async def test_dimension_mismatch_rejected_with_message(self):
+        from app.services import embedding_profile as embedding_profile_service
+
+        db = _FakeAsyncSession()
+        with patch.object(
+            embedding_profile_service,
+            "probe_profile_dimension",
+            new=AsyncMock(return_value=1536),
+        ), patch.object(
+            document_service.VectorStoreService, "existing_dim", return_value=1024
+        ):
+            with pytest.raises(EmbeddingDimensionMismatchError) as exc_info:
+                await validate_rebuild_embedding(db, "profile-1")
+
+        assert "1536" in str(exc_info.value)
+        assert "1024" in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    async def test_e2e_mock_skips_real_probe(self):
+        """E2E 下不真实调用服务商端点，仅校验配置存在。"""
+        from app.services import embedding_profile as embedding_profile_service
+
+        db = _FakeAsyncSession()
+        with patch.object(
+            embedding_profile_service,
+            "probe_profile_dimension",
+            new=AsyncMock(),
+        ) as mock_probe, patch.object(
+            embedding_profile_service,
+            "get_profile_row",
+            new=AsyncMock(return_value=SimpleNamespace(id="profile-1")),
+        ):
+            await validate_rebuild_embedding(db, "profile-1", e2e_mock=True)
+
+        mock_probe.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_e2e_mock_rejects_unknown_profile(self):
+        from app.services import embedding_profile as embedding_profile_service
+
+        db = _FakeAsyncSession()
+        with patch.object(
+            embedding_profile_service,
+            "get_profile_row",
+            new=AsyncMock(return_value=None),
+        ):
+            with pytest.raises(EmbeddingProfileInvalidError):
+                await validate_rebuild_embedding(db, "missing", e2e_mock=True)
+
+    @pytest.mark.asyncio
+    async def test_resolve_provider_without_profile_uses_global_provider(self):
+        provider = MagicMock()
+        provider.model_name = "global-model"
+        with patch.object(
+            document_service, "get_embedding_provider", return_value=provider
+        ):
+            resolved, model, profile_id = await _resolve_index_provider(
+                _FakeAsyncSession(), None, e2e_mock=False
+            )
+
+        assert resolved is provider
+        assert model == "global-model"
+        assert profile_id is None
+
+    @pytest.mark.asyncio
+    async def test_resolve_provider_builds_from_selected_profile(self):
+        from app.services import embedding_profile as embedding_profile_service
+
+        row = SimpleNamespace(id="profile-1", model="profile-model")
+        provider = MagicMock()
+        db = _FakeAsyncSession()
+        with patch.object(
+            embedding_profile_service,
+            "get_profile_row",
+            new=AsyncMock(return_value=row),
+        ), patch.object(
+            document_service, "_current_vector_dim", return_value=1024
+        ), patch.object(
+            embedding_profile_service,
+            "build_index_provider",
+            new=AsyncMock(return_value=provider),
+        ) as mock_build:
+            resolved, model, profile_id = await _resolve_index_provider(
+                db, "profile-1", e2e_mock=False
+            )
+
+        assert resolved is provider
+        assert model == "profile-model"
+        assert profile_id == "profile-1"
+        mock_build.assert_awaited_once_with(db, row, dim=1024)
+
+    @pytest.mark.asyncio
+    async def test_resolve_provider_missing_profile_raises(self):
+        from app.services import embedding_profile as embedding_profile_service
 
         with patch.object(
-            document_service, "_delete_vectors_quietly"
-        ) as mock_cleanup:
-            with pytest.raises(DocumentNotFailedError):
-                await requeue_document_index(db, document_id=5)
+            embedding_profile_service,
+            "get_profile_row",
+            new=AsyncMock(return_value=None),
+        ):
+            with pytest.raises(EmbeddingProfileInvalidError):
+                await _resolve_index_provider(
+                    _FakeAsyncSession(), "missing", e2e_mock=False
+                )
 
-        # 拒绝时不做任何改动：状态/进度不变、不清理向量、不提交。
-        assert doc.status == status
-        assert doc.progress == 50
-        mock_cleanup.assert_not_called()
-        assert db.commits == 0
+    @pytest.mark.asyncio
+    async def test_resolve_provider_e2e_mock_uses_global_but_records_profile_model(self):
+        """E2E 下沿用全局 provider 生成向量，但记录所选配置的模型名。"""
+        from app.services import embedding_profile as embedding_profile_service
+
+        row = SimpleNamespace(id="profile-1", model="profile-model")
+        provider = MagicMock()
+        provider.model_name = "global-model"
+        with patch.object(
+            embedding_profile_service,
+            "get_profile_row",
+            new=AsyncMock(return_value=row),
+        ), patch.object(
+            document_service, "get_embedding_provider", return_value=provider
+        ):
+            resolved, model, profile_id = await _resolve_index_provider(
+                _FakeAsyncSession(), "profile-1", e2e_mock=True
+            )
+
+        assert resolved is provider
+        assert model == "profile-model"
+        assert profile_id == "profile-1"
+
 
 
 class _FakeSessionMaker:

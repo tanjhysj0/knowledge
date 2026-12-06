@@ -1,8 +1,8 @@
 /**
  * 管理端独立布局（不套用全局 Layout）：左侧菜单 + 右侧 Outlet。
  *
- * 菜单两项对应独立路由：「小说管理」匹配 /admin 及 /admin/novels/*，
- * 「LLM 设置」匹配 /admin/settings。高亮随当前路由变化。
+ * 「小说管理」匹配 /admin 及 /admin/novels/*；LLM 与词嵌入设置分别
+ * 使用独立路由，菜单高亮随当前路由变化。
  */
 import { Link, Outlet, useLocation } from 'react-router-dom';
 
@@ -14,6 +14,7 @@ export default function AdminLayout() {
   const { pathname } = useLocation();
   const novelsActive = pathname === '/admin' || pathname.startsWith('/admin/novels');
   const settingsActive = pathname.startsWith('/admin/settings');
+  const embeddingsActive = pathname.startsWith('/admin/embeddings');
 
   return (
     <div className="admin-layout">
@@ -25,6 +26,9 @@ export default function AdminLayout() {
           </Link>
           <Link to="/admin/settings" className={menuClass(settingsActive)}>
             LLM 设置
+          </Link>
+          <Link to="/admin/embeddings" className={menuClass(embeddingsActive)}>
+            词嵌入设置
           </Link>
         </nav>
       </aside>

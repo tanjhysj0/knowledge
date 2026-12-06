@@ -3,6 +3,9 @@
 覆盖：正常命中、阈值过滤、embedding/向量库异常降级、mock provider
 短路、空 query。
 """
+import asyncio
+import threading
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -79,6 +82,31 @@ class TestDenseRetriever:
             factory.return_value = _provider()
             hits = await _retriever(store).retrieve("Q", None)
         assert hits == []
+
+    @pytest.mark.asyncio
+    async def test_cancellation_waits_for_running_worker(self):
+        started = threading.Event()
+        finished = threading.Event()
+
+        def blocking_search(**kwargs):
+            started.set()
+            time.sleep(0.1)
+            finished.set()
+            return []
+
+        store = _store()
+        store.search.side_effect = blocking_search
+        with patch("app.services.retrieval.dense.get_embedding_provider") as factory:
+            factory.return_value = _provider()
+            task = asyncio.create_task(_retriever(store).retrieve("Q", None))
+            assert await asyncio.to_thread(started.wait, 1)
+            task.cancel()
+            try:
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert finished.is_set()
+            finally:
+                assert await asyncio.to_thread(finished.wait, 1)
 
     @pytest.mark.asyncio
     async def test_mock_provider_short_circuits(self):

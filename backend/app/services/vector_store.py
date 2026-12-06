@@ -120,6 +120,16 @@ class VectorStoreService:
             ).first()
         return self._parse_dim(row[0]) if row else None
 
+    def existing_dim(self) -> Optional[int]:
+        """现有 ``vector_chunks`` 表的实际向量维度；表未建立时返回 ``None``。
+
+        重建索引前用它校验所选词嵌入模型是否与既有向量列维度一致，
+        避免触发 :meth:`_ensure_chunks_table` 的删表重建（会清空全部向量）。
+        """
+        if not self._table_exists(CHUNKS_TABLE):
+            return None
+        return self._table_dim()
+
     def _create_chunks_table(self, dim: int) -> None:
         """按 ``dim`` 动态建 ``vector_chunks`` 表 + HNSW/COSINE 索引。
 
@@ -143,16 +153,11 @@ class VectorStoreService:
                 f"ON {CHUNKS_TABLE} USING hnsw (embedding vector_cosine_ops)"
             )
 
-    def _ensure_chunks_table(self) -> None:
+    def _ensure_chunks_table(self, *, allow_rebuild: bool = True) -> None:
         """确保 ``vector_chunks`` 存在，且 ``embedding`` 维度与 ``self._dim`` 一致。
 
-        行为：
-
-        1. 表不存在 → 创建（使用 ``self._dim``）。
-        2. 表存在 + 维度匹配 → 不动。
-        3. 表存在 + 维度不匹配 → drop 后重建（使用 ``self._dim``）。
-
-        dim 变化会清空数据，调用方需要自行决定是否重跑文档上传脚本。
+        普通写入允许在维度变化时删表重建；评测批量写入必须传入
+        ``allow_rebuild=False``，遇到维度未知或不匹配时直接失败。
         """
         if not self._table_exists(CHUNKS_TABLE):
             self._create_chunks_table(self._dim)
@@ -160,7 +165,13 @@ class VectorStoreService:
 
         existing_dim = self._table_dim()
         if existing_dim is None or existing_dim != self._dim:
-            # 描述失败 / 维度不匹配 → drop + 重建
+            if not allow_rebuild:
+                actual = existing_dim if existing_dim is not None else "未知"
+                raise ValueError(
+                    f"vector_chunks 向量维度不匹配: 现有 {actual}，"
+                    f"期望 {self._dim}；批量导入不会重建已有表"
+                )
+            # 普通写入保留既有行为：维度不匹配时删表重建。
             with self.engine.begin() as conn:
                 conn.exec_driver_sql(f"DROP TABLE IF EXISTS {CHUNKS_TABLE}")
             self._create_chunks_table(self._dim)
@@ -204,6 +215,21 @@ class VectorStoreService:
             ids = list(result.scalars())
             session.commit()
         return ids
+
+    def insert_many(self, rows: List[Dict[str, Any]]) -> int:
+        """批量写入多个文档的 chunk 向量（评测/批量导入用）。
+
+        每行需包含 ``document_id``、``chunk_index``、``content``、
+        ``embedding`` 四个字段。批量导入只复用维度一致的已有表，
+        绝不因维度变化删除其他评测或业务语料。
+        """
+        if not rows:
+            return 0
+        self._ensure_chunks_table(allow_rebuild=False)
+        with self._session() as session:
+            session.execute(pg_insert(VectorChunk), rows)
+            session.commit()
+        return len(rows)
 
     def save_document_text(self, document_id: int, full_text: str) -> None:
         """#71：写入/更新小说的解析全文（幂等 upsert，每本小说一行）。"""

@@ -351,6 +351,22 @@ class TestRemoteEmbeddingProvider:
         assert kwargs["json"] == {"model": "BAAI/bge-m3", "input": ["a", "b"]}
         assert post.call_args.args[0] == "http://embed:7997/embeddings"
 
+    def test_api_key_sends_authorization_header(self):
+        """配置了 api_key 时按 OpenAI 约定附带 Bearer 认证头。"""
+        provider = RemoteEmbeddingProvider(
+            dim=2, api_url="http://embed:7997", api_key="sk-embedding"
+        )
+        payload = {"data": [{"embedding": [0.1, 0.2]}]}
+        with patch(
+            "app.services.embedding.remote.httpx.post",
+            return_value=self._fake_response(payload),
+        ) as post:
+            provider.embed_texts(["a"])
+
+        assert post.call_args.kwargs["headers"] == {
+            "Authorization": "Bearer sk-embedding"
+        }
+
     def test_embed_texts_empty_input_short_circuits(self):
         provider = RemoteEmbeddingProvider()
         with patch("app.services.embedding.remote.httpx.post") as post:

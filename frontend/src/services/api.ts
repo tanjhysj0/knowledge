@@ -111,9 +111,15 @@ export const documentApi = {
     return response.data;
   },
 
-  // #65：重试索引——failed 小说重置 pending 并重新入队后台处理。
-  reindex: async (id: number): Promise<Document> => {
-    const response = await api.post<Document>(`/documents/${id}/reindex`);
+  // 重建索引：可重新选择词嵌入配置（不传表示沿用系统当前模型）。
+  reindex: async (
+    id: number,
+    embeddingProfileId?: string | null
+  ): Promise<Document> => {
+    const response = await api.post<Document>(
+      `/documents/${id}/reindex`,
+      embeddingProfileId ? { embedding_profile_id: embeddingProfileId } : undefined
+    );
     return response.data;
   },
 };
@@ -214,6 +220,43 @@ export const modelProfilesApi = {
   ): Promise<ModelProfileListModelsResponse> => {
     const response = await api.post<ModelProfileListModelsResponse>(
       '/model-profiles/models',
+      payload,
+    );
+    return response.data;
+  },
+};
+
+// 词嵌入配置与 LLM 配置隔离，复用相同的数据契约和交互。
+export const embeddingProfilesApi = {
+  list: async (): Promise<ModelProfile[]> => {
+    const response = await api.get<ModelProfile[]>('/embedding-profiles');
+    return response.data;
+  },
+
+  create: async (payload: ModelProfileCreate): Promise<ModelProfile> => {
+    const response = await api.post<ModelProfile>('/embedding-profiles', payload);
+    return response.data;
+  },
+
+  update: async (id: string, payload: ModelProfileUpdate): Promise<ModelProfile> => {
+    const response = await api.put<ModelProfile>(`/embedding-profiles/${id}`, payload);
+    return response.data;
+  },
+
+  remove: async (id: string): Promise<void> => {
+    await api.delete(`/embedding-profiles/${id}`);
+  },
+
+  setDefault: async (id: string): Promise<ModelProfile> => {
+    const response = await api.put<ModelProfile>(`/embedding-profiles/${id}/default`);
+    return response.data;
+  },
+
+  listModels: async (
+    payload: ModelProfileListModelsRequest,
+  ): Promise<ModelProfileListModelsResponse> => {
+    const response = await api.post<ModelProfileListModelsResponse>(
+      '/embedding-profiles/models',
       payload,
     );
     return response.data;

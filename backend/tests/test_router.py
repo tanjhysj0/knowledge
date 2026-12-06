@@ -35,6 +35,11 @@ EXPECTED_METHODS = {
     "/api/model-profiles/models": {"POST"},
     "/api/model-profiles/{profile_id}": {"DELETE", "PUT"},
     "/api/model-profiles/{profile_id}/default": {"PUT"},
+    # 词嵌入配置独立管理，不改变 LLM 配置与运行时。
+    "/api/embedding-profiles": {"GET", "POST"},
+    "/api/embedding-profiles/models": {"POST"},
+    "/api/embedding-profiles/{profile_id}": {"DELETE", "PUT"},
+    "/api/embedding-profiles/{profile_id}/default": {"PUT"},
 }
 
 

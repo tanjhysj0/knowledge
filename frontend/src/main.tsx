@@ -14,13 +14,13 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <BrowserRouter>
       <Routes>
-        {/* #53：管理端独立布局（不套全局 Layout），菜单两项各对应独立路由。
-            #54：小说列表页 /admin；新建/编辑共用编辑页 /admin/novels/*；LLM 设置独立路由。 */}
+        {/* 管理端使用独立布局；小说、LLM 与词嵌入配置各有独立路由。 */}
         <Route path="/admin" element={<AdminLayout />}>
           <Route index element={<AdminNovelListPage />} />
           <Route path="novels/new" element={<NovelEditorPage />} />
           <Route path="novels/:id" element={<NovelEditorPage />} />
           <Route path="settings" element={<SettingsPage />} />
+          <Route path="embeddings" element={<SettingsPage kind="embedding" />} />
         </Route>
         <Route
           path="*"

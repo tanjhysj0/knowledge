@@ -283,7 +283,7 @@ class TestModelProfileSchemas:
     def test_create_defaults(self):
         payload = ModelProfileCreate()
         assert payload.base_url == ""
-        assert payload.models == []
+        assert payload.model == ""
         assert payload.api_key == ""
         assert payload.secret_kind == "keychain"
         assert payload.is_default is False
@@ -317,7 +317,7 @@ class TestModelProfileSchemas:
             id="abc-123",
             name="默认",
             base_url="https://openai.example/v1",
-            models=["gpt-4o"],
+            model="gpt-4o",
             secret_kind="keychain",
             secret_ref="profile/abc-123",
             is_default=True,
@@ -325,5 +325,5 @@ class TestModelProfileSchemas:
             updated_at=now,
         )
         assert response.id == "abc-123"
-        assert response.models == ["gpt-4o"]
+        assert response.model == "gpt-4o"
         assert not hasattr(response, "api_key")

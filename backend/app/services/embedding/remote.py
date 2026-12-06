@@ -40,6 +40,7 @@ class RemoteEmbeddingProvider:
         dim: Optional[int] = None,
         api_url: Optional[str] = None,
         timeout: float = 120.0,
+        api_key: Optional[str] = None,
     ) -> None:
         # 允许注入（单测或后续动态切换）；默认从 settings 读。
         settings = get_settings()
@@ -47,6 +48,8 @@ class RemoteEmbeddingProvider:
         self._dim = dim if dim is not None else (settings.embedding_dim or BGE_M3_DIM)
         self._api_url = (api_url or settings.embedding_api_url or DEFAULT_API_URL).rstrip("/")
         self._timeout = timeout
+        # 词嵌入配置（管理端录入）自带 API Key；Infinity 本地服务不需要认证。
+        self._api_key = (api_key or "").strip()
 
     @property
     def model_name(self) -> str:
@@ -74,8 +77,12 @@ class RemoteEmbeddingProvider:
 
     def _embed_batch(self, batch: List[str]) -> List[List[float]]:
         """编码单个批次：一次 ``POST /embeddings`` + 维度/数量校验。"""
+        headers = (
+            {"Authorization": f"Bearer {self._api_key}"} if self._api_key else None
+        )
         response = httpx.post(
             f"{self._api_url}/embeddings",
+            headers=headers,
             json={"model": self._model_name, "input": batch},
             timeout=self._timeout,
         )

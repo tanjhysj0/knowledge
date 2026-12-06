@@ -4,13 +4,12 @@ import { expect, request as apiRequest } from '@playwright/test';
 import { test as cleanupTest, BACKEND_BASE } from './helpers/cleanup';
 
 /**
- * Issue #65: 索引失败手动重试。
+ * 索引失败重建（原 Issue #65，现由「重建索引」覆盖）。
  *
  * 覆盖验收：
- * - 管理列表 failed 行有「重新索引」操作，其余状态（就绪）不可重试；
- * - 重试端点把 failed 小说重置 pending 并重新入队，进度照常更新至 ready；
- * - 非 failed 小说调用重试端点被 409 拒绝；
- * - 失败 → 重试 → 就绪 全链路（重试前修复磁盘文件内容模拟故障恢复）。
+ * - 管理列表 failed 行有「重建索引」操作；就绪行同样可重建；
+ * - 重建会重新入队处理链路，进度照常更新至 ready；
+ * - 失败 → 重建 → 就绪 全链路（重建前修复磁盘文件内容模拟故障恢复）。
  */
 
 interface DocStatus {
@@ -75,13 +74,13 @@ function backendUploadPath(filename: string): string {
 const rowOf = (page: import('@playwright/test').Page, title: string) =>
   page.locator('[data-testid="novel-list-item"]').filter({ hasText: title });
 
-cleanupTest.describe('索引失败手动重试 - E2E (#65)', () => {
+cleanupTest.describe('索引失败重建 - E2E', () => {
   cleanupTest.beforeEach(async () => {
     // 后台索引含真实 bge-m3 embedding 推理（CPU），放宽单个用例超时。
     cleanupTest.setTimeout(120_000);
   });
 
-  cleanupTest('failed 行重新索引：失败 → 重试 → 就绪，其余状态不可重试', async ({
+  cleanupTest('failed 行重建索引：失败 → 重建 → 就绪', async ({
     page,
     uploadedDocs,
   }) => {
@@ -95,25 +94,7 @@ cleanupTest.describe('索引失败手动重试 - E2E (#65)', () => {
     );
     expect(failedDoc.error_message).toBeTruthy();
 
-    // 对照组：正常小说索引至就绪（非 failed 不可重试）。
-    const goodFilename = `retry-good-${Date.now()}.txt`;
-    const goodTitle = goodFilename.replace(/\.txt$/, '');
-    await uploadViaApi(goodFilename, '对照组小说内容');
-    const goodDoc = await pollStatus(
-      goodFilename,
-      (d) => d.status === 'ready'
-    );
-
-    // API 契约：非 failed 小说调用重试端点被 409 拒绝。
-    const ctx = await apiRequest.newContext({ baseURL: BACKEND_BASE });
-    try {
-      const res = await ctx.post(`/api/documents/${goodDoc.id}/reindex`);
-      expect(res.status()).toBe(409);
-    } finally {
-      await ctx.dispose();
-    }
-
-    // 修复磁盘文件内容，模拟失败原因被修正后重试。
+    // 修复磁盘文件内容，模拟失败原因被修正后重建。
     fs.writeFileSync(
       backendUploadPath(badFilename),
       `重试成功的小说内容。${'蓝色独角兽漫游星海。'.repeat(30)}`,
@@ -123,32 +104,24 @@ cleanupTest.describe('索引失败手动重试 - E2E (#65)', () => {
     await page.goto('/admin');
     await page.waitForLoadState('networkidle').catch(() => {});
 
-    // failed 行：失败徽标、错误信息与「重新索引」按钮可见。
+    // failed 行：失败徽标、错误信息与「重建索引」按钮可见。
     const badRow = rowOf(page, badTitle);
     await expect(badRow).toBeVisible({ timeout: 15_000 });
     await expect(badRow.locator('[data-testid="doc-status-badge"]')).toContainText('失败');
     await expect(badRow.locator('[data-testid="doc-error-message"]')).toBeVisible();
     await expect(badRow.locator('[data-testid="novel-reindex-btn"]')).toBeVisible();
 
-    // 就绪行：状态徽标就绪，且没有「重新索引」按钮（非 failed 不可重试）。
-    const goodRow = rowOf(page, goodTitle);
-    await expect(goodRow.locator('[data-testid="doc-status-badge"]')).toContainText(
-      '就绪',
-      { timeout: 15_000 }
-    );
-    await expect(goodRow.locator('[data-testid="novel-reindex-btn"]')).toHaveCount(0);
-
-    // 点击重新索引：重置 pending 重新入队，列表轮询自动跟进直至就绪。
+    // 点击重建索引：弹窗确认后重置 pending 重新入队，列表轮询跟进直至就绪。
     await badRow.locator('[data-testid="novel-reindex-btn"]').click();
+    await expect(page.locator('[data-testid="reindex-modal"]')).toBeVisible();
+    await page.locator('[data-testid="reindex-confirm-btn"]').click();
     await expect(badRow.locator('[data-testid="doc-status-badge"]')).toContainText(
       '就绪',
       { timeout: 90_000 }
     );
-    // 就绪后失败原因消失、按钮隐藏。
+    // 就绪后失败原因消失。
     await expect(badRow.locator('[data-testid="doc-error-message"]')).toHaveCount(0);
-    await expect(badRow.locator('[data-testid="novel-reindex-btn"]')).toHaveCount(0);
 
     await uploadedDocs.track(badFilename);
-    await uploadedDocs.track(goodFilename);
   });
 });

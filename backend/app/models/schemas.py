@@ -28,8 +28,21 @@ class DocumentResponse(DocumentBase):
     progress: int = Field(default=100, ge=0, le=100)
     # #63：索引处理失败原因（status=failed 时写入）；成功/存量记录为 None。
     error_message: Optional[str] = None
+    # 当前索引使用的词嵌入模型名与配置 id（重建索引时可更换）。
+    embedding_model: Optional[str] = None
+    embedding_profile_id: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class DocumentReindexRequest(BaseModel):
+    """重建索引请求体。
+
+    ``embedding_profile_id`` 为可选的目标词嵌入配置；缺省表示沿用系统
+    当前模型（全局 provider）。
+    """
+
+    embedding_profile_id: Optional[str] = Field(default=None, max_length=36)
 
 
 class ChatMessageBase(BaseModel):
@@ -129,12 +142,12 @@ class ModelProfileCreate(BaseModel):
 
     ``secret_kind`` 为 keychain 时 ``api_key`` 必填（加密存库）；
     为 environment 时 ``api_key`` 必须为空、``secret_ref`` 为环境变量名。
-    列表为空时新增会被强制设为默认。
+    列表为空时新增会被强制设为默认。``model`` 为单一模型名（单选）。
     """
 
     name: str = Field(default="", max_length=255)
     base_url: str = Field(default="", max_length=512)
-    models: list[str] = Field(default_factory=list)
+    model: str = Field(default="", max_length=255)
     secret_kind: Literal["keychain", "environment"] = "keychain"
     secret_ref: str = Field(default="", max_length=255)
     api_key: str = Field(default="", max_length=1024)
@@ -150,7 +163,7 @@ class ModelProfileUpdate(BaseModel):
 
     name: Optional[str] = Field(default=None, max_length=255)
     base_url: Optional[str] = Field(default=None, max_length=512)
-    models: Optional[list[str]] = None
+    model: Optional[str] = Field(default=None, max_length=255)
     secret_ref: Optional[str] = Field(default=None, max_length=255)
     api_key: Optional[str] = Field(default=None, max_length=1024)
 
@@ -161,7 +174,7 @@ class ModelProfileResponse(BaseModel):
     id: str
     name: str
     base_url: str
-    models: list[str]
+    model: str
     secret_kind: str
     secret_ref: str
     is_default: bool

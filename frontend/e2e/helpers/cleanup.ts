@@ -2,7 +2,7 @@
  * Shared cleanup utilities for E2E tests.
  * Provides fixtures to:
  * - Track documents uploaded during a test/spec and delete them on teardown
- * - Snapshot/restore the model_profiles list so provider/key changes don't leak between specs
+ * - Snapshot/restore model and embedding profile lists so provider/key changes don't leak between specs
  */
 import { test as base, request as apiRequest, expect } from '@playwright/test';
 
@@ -16,7 +16,7 @@ export const BACKEND_BASE = process.env.E2E_BACKEND_URL || 'http://localhost:800
 const E2E_DEFAULT_MODEL = {
   name: 'E2E 默认 · DeepSeek',
   baseUrl: 'https://api.deepseek.com',
-  models: ['deepseek-chat'],
+  model: 'deepseek-chat',
   apiKey: process.env.LLM_API_KEY || 'e2e-test-key',
 };
 
@@ -60,7 +60,7 @@ interface ModelSummary {
   id: string;
   name: string;
   base_url: string;
-  models: string[];
+  model: string;
   is_default: boolean;
   secret_kind: string;
 }
@@ -104,7 +104,7 @@ export async function ensureDefaultModelKey(): Promise<void> {
         data: {
           name: llm.name,
           base_url: llm.baseUrl,
-          models: llm.models,
+          model: llm.model,
           secret_kind: 'keychain',
           secret_ref: '',
           api_key: llm.apiKey,
@@ -143,7 +143,7 @@ export async function clearDefaultApiKey(): Promise<void> {
         data: {
           name: llm.name,
           base_url: llm.baseUrl,
-          models: llm.models,
+          model: llm.model,
           secret_kind: 'environment',
           secret_ref: E2E_UNCONFIGURED_SECRET_REF,
           is_default: true,
@@ -155,17 +155,19 @@ export async function clearDefaultApiKey(): Promise<void> {
   }
 }
 
-async function getModelsSnapshot(): Promise<ModelSummary[]> {
+async function getModelsSnapshot(
+  endpoint = '/api/model-profiles',
+): Promise<ModelSummary[]> {
   const ctx = await apiRequest.newContext({ baseURL: BACKEND_BASE });
   try {
-    const res = await ctx.get('/api/model-profiles');
+    const res = await ctx.get(endpoint);
     expect(res.ok()).toBeTruthy();
     const body = await res.json();
     return (body || []).map((m: ModelSummary) => ({
       id: m.id,
       name: m.name,
       base_url: m.base_url,
-      models: m.models,
+      model: m.model,
       is_default: m.is_default,
       secret_kind: m.secret_kind,
     }));
@@ -174,7 +176,10 @@ async function getModelsSnapshot(): Promise<ModelSummary[]> {
   }
 }
 
-async function restoreModels(snapshot: ModelSummary[]): Promise<void> {
+async function restoreModels(
+  snapshot: ModelSummary[],
+  endpoint = '/api/model-profiles',
+): Promise<void> {
   // 重建用 key：优先 DeepSeek 默认 key（环境变量缺失时回退占位 key）。
   // 列表响应不含真实密钥，恢复时统一以 keychain + 该 key 重建，保持非空——
   // preflight 无条件检查配置，空 key 会打挂并行聊天测试。
@@ -183,7 +188,7 @@ async function restoreModels(snapshot: ModelSummary[]): Promise<void> {
   try {
     // 先清空当前列表（删除全部，包括测试新增的记录）。
     // 默认配置在列表仍有其它记录时不可删（400），故先删非默认、最后删默认。
-    const listRes = await ctx.get('/api/model-profiles');
+    const listRes = await ctx.get(endpoint);
     if (listRes.ok()) {
       const current: ModelSummary[] = await listRes.json();
       const nonDefaultFirst = [
@@ -191,7 +196,7 @@ async function restoreModels(snapshot: ModelSummary[]): Promise<void> {
         ...current.filter((m) => m.is_default),
       ];
       for (const profile of nonDefaultFirst) {
-        await ctx.delete(`/api/model-profiles/${profile.id}`).catch(() => {});
+        await ctx.delete(`${endpoint}/${profile.id}`).catch(() => {});
       }
     }
     // 再按快照重建：先建非默认（is_default=false），最后建默认，
@@ -202,11 +207,11 @@ async function restoreModels(snapshot: ModelSummary[]): Promise<void> {
     ];
     for (const profile of ordered) {
       await ctx
-        .post('/api/model-profiles', {
+        .post(endpoint, {
           data: {
             name: profile.name,
             base_url: profile.base_url,
-            models: profile.models,
+            model: profile.model,
             secret_kind: 'keychain',
             secret_ref: '',
             api_key: restoreKey,
@@ -222,6 +227,40 @@ async function restoreModels(snapshot: ModelSummary[]): Promise<void> {
   }
 }
 
+async function cleanupEmbeddingProfiles(snapshot: ModelSummary[]): Promise<void> {
+  const endpoint = '/api/embedding-profiles';
+  const ctx = await apiRequest.newContext({ baseURL: BACKEND_BASE });
+  try {
+    const listRes = await ctx.get(endpoint);
+    expect(listRes.ok()).toBeTruthy();
+    const current: ModelSummary[] = await listRes.json();
+    const snapshotIds = new Set(snapshot.map((profile) => profile.id));
+    const created = current.filter((profile) => !snapshotIds.has(profile.id));
+
+    // 测试只切换默认标志；恢复原默认项后即可安全删除测试新增记录，
+    // 不重建既有配置，也不会改写其密钥或 environment 接入方式。
+    const originalDefault = snapshot.find((profile) => profile.is_default);
+    if (originalDefault) {
+      const currentOriginal = current.find((profile) => profile.id === originalDefault.id);
+      if (currentOriginal && !currentOriginal.is_default) {
+        const restoreRes = await ctx.put(`${endpoint}/${originalDefault.id}/default`);
+        expect(restoreRes.ok()).toBeTruthy();
+      }
+    }
+
+    const nonDefaultFirst = [
+      ...created.filter((profile) => !profile.is_default),
+      ...created.filter((profile) => profile.is_default),
+    ];
+    for (const profile of nonDefaultFirst) {
+      const deleteRes = await ctx.delete(`${endpoint}/${profile.id}`);
+      expect(deleteRes.ok()).toBeTruthy();
+    }
+  } finally {
+    await ctx.dispose();
+  }
+}
+
 interface E2EFixtures {
   /**
    * Documents uploaded during a spec are deleted automatically after the spec.
@@ -231,8 +270,13 @@ interface E2EFixtures {
     track: (filename: string) => Promise<DocumentSummary | null>;
     cleanupAll: () => Promise<void>;
   };
-  /** #69：快照/恢复 llm_models 列表，测试间不泄漏模型记录。 */
+  /** 快照/恢复 LLM 配置列表，测试间不泄漏模型记录。 */
   modelsGuard: {
+    snapshot: ModelSummary[];
+    restore: () => Promise<void>;
+  };
+  /** 只清理测试新增词嵌入配置，不重写既有记录与密钥。 */
+  embeddingModelsGuard: {
     snapshot: ModelSummary[];
     restore: () => Promise<void>;
   };
@@ -272,6 +316,15 @@ export const test = base.extend<E2EFixtures>({
     await use({ snapshot, restore });
 
     // after the spec, restore the models list
+    await restore();
+  },
+
+  embeddingModelsGuard: async ({}, use) => {
+    const endpoint = '/api/embedding-profiles';
+    const snapshot = await getModelsSnapshot(endpoint);
+    const restore = async () => cleanupEmbeddingProfiles(snapshot);
+
+    await use({ snapshot, restore });
     await restore();
   },
 });

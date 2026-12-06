@@ -92,6 +92,21 @@ class TestBuildRetrievers:
         first, second = build_retrievers(), build_retrievers()
         assert first["dense"] is not second["dense"]
 
+    def test_only_filters_before_instantiation(self):
+        """评测消融只构造需要的检索器，避免无谓加载 embedding 模型。"""
+        retrievers = build_retrievers(only=["bm25"])
+
+        assert set(retrievers) == {"bm25"}
+        assert isinstance(retrievers["bm25"], BM25Retriever)
+
+    def test_only_still_respects_switch(self, monkeypatch):
+        monkeypatch.setattr(assembly.settings, _switch("bm25"), False)
+
+        assert build_retrievers(only=["bm25"]) == {}
+
+    def test_only_unknown_names_ignored(self):
+        assert build_retrievers(only=["weird"]) == {}
+
 
 class TestRetrieverSelfDescribedSwitch:
     """#79：策略名与 settings 开关字段名均由检索器类自描述（映射表已删除）。"""

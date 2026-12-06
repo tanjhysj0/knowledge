@@ -58,9 +58,11 @@ class BM25Retriever:
     # #79：settings 开关字段名自描述（装配层按类属性过滤，无独立映射表）。
     switch = "retrieval_bm25_enabled"
 
-    def __init__(self, session_factory=None):
+    def __init__(self, session_factory=None, strict: bool = False):
         # session 工厂可注入（单测用 fake session）；默认走应用全局工厂。
         self._session_factory = session_factory or get_session_maker()
+        # 线上默认降级；评测装配会开启严格模式以保留真实失败状态。
+        self.strict = strict
 
     async def _load_chunks(
         self, document_ids: Optional[List[int]]
@@ -83,7 +85,9 @@ class BM25Retriever:
             return []
         try:
             chunks = await self._load_chunks(document_ids)
-        except Exception:  # noqa: BLE001 — 索引表不可用时降级为空
+        except Exception:  # noqa: BLE001 — 线上降级，评测严格上抛
+            if self.strict:
+                raise
             return []
         if not chunks:
             return []

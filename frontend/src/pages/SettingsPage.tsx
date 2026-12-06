@@ -1,16 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { modelProfilesApi } from '../services/api';
-import type { ModelProfile } from '../types';
+import { embeddingProfilesApi, modelProfilesApi } from '../services/api';
+import type { ModelProfile, ModelProfileUpdate } from '../types';
 
-// 本页完全对齐 ../Euler 的模型管理（ModelProfiles）：服务商卡片选择 →
-// 表单填写接入方式 / Base URL / API Key → 模型多选（聚焦拉取远程列表）。
-// 仅 UI 用 Tailwind 复刻，数据结构与交互语义与 Euler 一致。
+// 模型配置：服务商卡片选择 → 表单填写接入方式 / Base URL / API Key → 填单个模型
+// （聚焦可拉取远程模型列表作为建议）。每条配置只保存一个模型。
 
 interface ProfileForm {
   provider: string;
   variant?: string;
   base_url: string;
-  model: string[];
+  model: string;
   api_key: string;
 }
 
@@ -18,6 +17,7 @@ interface ProviderVariant {
   key: string;
   label: string;
   baseUrl: string;
+  supportsModelList?: boolean;
 }
 
 interface ProviderPreset {
@@ -25,6 +25,7 @@ interface ProviderPreset {
   label: string;
   initial: string;
   variants: ProviderVariant[];
+  supportsModelList?: boolean;
 }
 
 const customProviderKey = 'custom';
@@ -58,10 +59,48 @@ const providerPresets: ProviderPreset[] = [
   { key: 'tokenpony', label: '小马算力', initial: '小', variants: [{ key: 'standard', label: '按量计费', baseUrl: 'https://api.tokenpony.cn/v1' }] },
 ];
 
-function findProvider(key?: string): ProviderPreset | undefined {
+type SettingsKind = 'llm' | 'embedding';
+
+// 仅列入现行官方文档已确认支持文本 Embedding 的服务商与接入方式。
+function makeEmbeddingPreset(
+  key: string,
+  allowedVariants: string[],
+  fetchableVariants: string[] = [],
+  baseUrl?: string,
+): ProviderPreset {
+  const preset = providerPresets.find((item) => item.key === key)!;
+  return {
+    ...preset,
+    supportsModelList: false,
+    variants: preset.variants
+      .filter((variant) => allowedVariants.includes(variant.key))
+      .map((variant) => ({
+        ...variant,
+        baseUrl: baseUrl ?? variant.baseUrl,
+        supportsModelList: fetchableVariants.includes(variant.key),
+      })),
+  };
+}
+
+const embeddingProviderPresets: ProviderPreset[] = [
+  makeEmbeddingPreset('volcengine', ['standard', 'coding'], ['standard']),
+  makeEmbeddingPreset('bigmodel', ['standard']),
+  makeEmbeddingPreset('aliyun', ['standard'], ['standard']),
+  makeEmbeddingPreset('siliconflow', ['standard'], ['standard']),
+  makeEmbeddingPreset('openrouter', ['standard'], ['standard']),
+  makeEmbeddingPreset('byteplus', ['standard', 'coding'], ['standard']),
+  makeEmbeddingPreset('tencent', ['standard']),
+  makeEmbeddingPreset('moark', ['standard'], ['standard']),
+  makeEmbeddingPreset('ppio', ['standard'], [], 'https://api.ppio.com/openai/v1'),
+];
+
+function findProvider(
+  key: string | undefined,
+  presets: ProviderPreset[] = providerPresets,
+): ProviderPreset | undefined {
   if (!key) return undefined;
   if (key === customProviderKey) return customProvider;
-  return providerPresets.find((item) => item.key === key);
+  return presets.find((item) => item.key === key);
 }
 
 function findVariant(provider?: ProviderPreset, key?: string): ProviderVariant | undefined {
@@ -101,9 +140,12 @@ function normalizeBaseURL(value: string): string {
 }
 
 // 编辑时按 Base URL 反查内置服务商，回填品牌与接入方式。
-function matchProvider(baseURL: string): { provider?: ProviderPreset; variant?: ProviderVariant } {
+function matchProvider(
+  baseURL: string,
+  presets: ProviderPreset[] = providerPresets,
+): { provider?: ProviderPreset; variant?: ProviderVariant } {
   const target = normalizeBaseURL(baseURL);
-  for (const provider of providerPresets) {
+  for (const provider of presets) {
     for (const variant of provider.variants) {
       if (normalizeBaseURL(variant.baseUrl) === target) {
         return { provider, variant };
@@ -126,11 +168,20 @@ const emptyForm: ProfileForm = {
   provider: customProviderKey,
   variant: undefined,
   base_url: '',
-  model: [],
+  model: '',
   api_key: '',
 };
 
-export default function SettingsPage() {
+interface SettingsPageProps {
+  kind?: SettingsKind;
+}
+
+export default function SettingsPage({ kind = 'llm' }: SettingsPageProps) {
+  const isEmbedding = kind === 'embedding';
+  const resourceName = isEmbedding ? '词嵌入配置' : '模型配置';
+  const modelNoun = isEmbedding ? '向量模型' : '模型';
+  const activeProviderPresets = isEmbedding ? embeddingProviderPresets : providerPresets;
+  const profileApi = isEmbedding ? embeddingProfilesApi : modelProfilesApi;
   const [profiles, setProfiles] = useState<ModelProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
@@ -138,55 +189,59 @@ export default function SettingsPage() {
   const [editing, setEditing] = useState<ModelProfile | null>(null);
   const [form, setForm] = useState<ProfileForm>(emptyForm);
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
-  const [modelInput, setModelInput] = useState('');
+  // 新建时是否设为默认：默认勾选，保存后直接生效。
+  const [setAsDefault, setSetAsDefault] = useState(true);
   const [showModelDropdown, setShowModelDropdown] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fetchedKey = useRef('');
 
-  const provider = findProvider(form.provider);
+  const provider = findProvider(form.provider, activeProviderPresets);
+  const selectedVariant = findVariant(provider, form.variant);
   const isCustom = form.provider === customProviderKey;
   const needsVariant = (provider?.variants.length ?? 0) > 1;
+  const canFetchModels =
+    !isEmbedding || Boolean(selectedVariant?.supportsModelList ?? provider?.supportsModelList);
 
   const loadProfiles = async () => {
     try {
-      const data = await modelProfilesApi.list();
+      const data = await profileApi.list();
       setProfiles(data);
     } catch (err) {
-      setError(errMessage(err, '加载模型配置失败'));
+      setError(errMessage(err, `加载${resourceName}失败`));
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
+    setLoading(true);
     loadProfiles();
-  }, []);
+  }, [kind]);
 
   const openCreate = () => {
     setEditing(null);
     setForm({ ...emptyForm });
     setFetchedModels([]);
-    setModelInput('');
     setError(null);
+    setSetAsDefault(true);
     fetchedKey.current = '';
     setStep('provider');
     setModalOpen(true);
   };
 
   const openEdit = (profile: ModelProfile) => {
-    const matched = matchProvider(profile.base_url);
+    const matched = matchProvider(profile.base_url, activeProviderPresets);
     setEditing(profile);
-    setFetchedModels(profile.models);
-    setModelInput('');
+    setFetchedModels([]);
     setError(null);
     fetchedKey.current = '';
     setForm({
       provider: matched.provider?.key ?? customProviderKey,
       variant: matched.variant?.key,
       base_url: profile.base_url,
-      model: [...profile.models],
+      model: profile.model,
       api_key: '',
     });
     setStep('form');
@@ -198,7 +253,6 @@ export default function SettingsPage() {
     setEditing(null);
     setForm({ ...emptyForm });
     setFetchedModels([]);
-    setModelInput('');
     setError(null);
     fetchedKey.current = '';
   };
@@ -210,7 +264,7 @@ export default function SettingsPage() {
       provider: target.key,
       variant: nextVariant?.key,
       base_url: nextVariant?.baseUrl ?? '',
-      model: [],
+      model: '',
       api_key: '',
     }));
     setFetchedModels([]);
@@ -223,14 +277,19 @@ export default function SettingsPage() {
     if (!provider) return;
     const nextVariant = findVariant(provider, key);
     if (!nextVariant) return;
-    setForm((prev) => ({ ...prev, variant: nextVariant.key, base_url: nextVariant.baseUrl, model: [] }));
+    setForm((prev) => ({ ...prev, variant: nextVariant.key, base_url: nextVariant.baseUrl, model: '' }));
     setFetchedModels([]);
     setError(null);
     fetchedKey.current = '';
   };
 
-  // 模型选择框获得焦点时拉取远程列表；必填未就绪则静默返回。
+  // 仅对官方支持向量类型筛选的端点自动拉取，其余服务商手工录入。
   const handleFetchModels = async () => {
+    if (!canFetchModels) {
+      setFetchedModels([]);
+      setShowModelDropdown(false);
+      return;
+    }
     if (!form.base_url) return;
     if (!editing && !form.api_key) return;
     const requestKey = [form.base_url, form.api_key ?? '', editing?.id ?? ''].join('|');
@@ -243,7 +302,7 @@ export default function SettingsPage() {
     setFetching(true);
     setShowModelDropdown(true);
     try {
-      const result = await modelProfilesApi.listModels({
+      const result = await profileApi.listModels({
         base_url: form.base_url,
         api_key: form.api_key || undefined,
         profile_id: editing?.id,
@@ -251,98 +310,88 @@ export default function SettingsPage() {
       setFetchedModels(result.models);
       if (result.models.length === 0) {
         fetchedKey.current = '';
-        setError('该端点没有返回可用模型，可直接在输入框中填写模型 ID');
+        setError(`该端点没有返回可用${modelNoun}，可直接在输入框中填写模型 ID`);
         return;
       }
-      setForm((prev) => {
-        const kept = prev.model.filter((m) => result.models.includes(m));
-        if (kept.length === 0 && prev.model.length > 0) {
-          return { ...prev, model: [result.models[0]] };
-        }
-        return prev;
-      });
     } catch (err) {
       fetchedKey.current = '';
-      setError(`${errMessage(err, '获取模型列表失败')}，可直接在输入框中填写模型 ID`);
+      setError(`${errMessage(err, `获取${modelNoun}列表失败`)}，可直接在输入框中填写模型 ID`);
     } finally {
       setFetching(false);
     }
   };
 
-  const addModel = (value: string) => {
-    const v = value.trim();
-    if (!v) return;
-    setForm((prev) => (prev.model.includes(v) ? prev : { ...prev, model: [...prev.model, v] }));
-    setModelInput('');
-  };
-
-  const removeModel = (value: string) => {
-    setForm((prev) => ({ ...prev, model: prev.model.filter((m) => m !== value) }));
+  // 点击下拉建议：直接覆盖输入框的单模型值并收起下拉。
+  const chooseModel = (value: string) => {
+    setForm((prev) => ({ ...prev, model: value }));
+    setShowModelDropdown(false);
   };
 
   const handleSave = async () => {
     setError(null);
+    const model = form.model.trim();
     if (!form.base_url.trim()) {
       setError('Base URL 不能为空');
       return;
     }
-    if (form.model.length === 0) {
-      setError('至少选择或填写一个模型');
+    if (!model) {
+      setError('请先填写模型');
       return;
     }
     if (!editing && !form.api_key.trim()) {
       setError('API Key 不能为空');
       return;
     }
-    const currentProvider = findProvider(form.provider);
+    const currentProvider = findProvider(form.provider, activeProviderPresets);
     const currentVariant = findVariant(currentProvider, form.variant);
     const baseName = resolveProfileName(currentProvider, currentVariant, form.base_url);
     const existingNames = profiles.filter((p) => p.id !== editing?.id).map((p) => p.name);
     setSaving(true);
     try {
       if (editing) {
-        const original = matchProvider(editing.base_url);
+        const original = matchProvider(editing.base_url, activeProviderPresets);
         const originalName = resolveProfileName(original.provider, original.variant, editing.base_url);
         const name = editing.name === originalName ? uniqueProfileName(baseName, existingNames) : editing.name;
-        await modelProfilesApi.update(editing.id, {
-          name,
-          base_url: form.base_url,
-          models: form.model,
-          api_key: form.api_key || undefined,
-        });
+        // 编辑只提交变化过的字段（后端只对变化项做校验与探测）。
+        const payload: ModelProfileUpdate = {};
+        if (form.base_url !== editing.base_url) payload.base_url = form.base_url;
+        if (model !== editing.model) payload.model = model;
+        if (form.api_key.trim()) payload.api_key = form.api_key.trim();
+        if (name !== editing.name) payload.name = name;
+        await profileApi.update(editing.id, payload);
       } else {
-        await modelProfilesApi.create({
+        await profileApi.create({
           name: uniqueProfileName(baseName, existingNames),
           base_url: form.base_url,
-          models: form.model,
+          model,
           secret_kind: 'keychain',
           secret_ref: '',
           api_key: form.api_key,
-          is_default: profiles.length === 0,
+          is_default: isEmbedding ? setAsDefault : profiles.length === 0,
         });
       }
       closeModal();
       await loadProfiles();
     } catch (err) {
-      setError(errMessage(err, '保存模型配置失败'));
+      setError(errMessage(err, `保存${resourceName}失败`));
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async (profile: ModelProfile) => {
-    if (!window.confirm(`确定删除模型配置「${profile.name}」？`)) return;
+    if (!window.confirm(`确定删除${resourceName}「${profile.name}」？`)) return;
     try {
-      await modelProfilesApi.remove(profile.id);
+      await profileApi.remove(profile.id);
       await loadProfiles();
     } catch (err) {
-      setError(errMessage(err, '删除模型配置失败'));
+      setError(errMessage(err, `删除${resourceName}失败`));
     }
   };
 
   const handleSetDefault = async (profile: ModelProfile) => {
     try {
-      await modelProfilesApi.setDefault(profile.id);
+      await profileApi.setDefault(profile.id);
       await loadProfiles();
     } catch (err) {
       setError(errMessage(err, '设置默认失败'));
@@ -350,27 +399,25 @@ export default function SettingsPage() {
   };
 
   const modalTitle = editing
-    ? '编辑模型配置'
+    ? `编辑${resourceName}`
     : step === 'provider'
-      ? '添加模型'
-      : `添加模型 · ${provider?.label ?? '自定义模型'}`;
+      ? `添加${modelNoun}`
+      : `添加${modelNoun} · ${provider?.label ?? '自定义模型'}`;
 
-  // 下拉候选项 = 拉取到的远程模型 ∪ 已选，去掉已选。
-  const dropdownOptions = Array.from(new Set([...fetchedModels, ...form.model])).filter(
-    (m) => !form.model.includes(m),
-  );
+  // 下拉候选项 = 拉取到的远程模型，去掉输入框当前填写的同款模型。
+  const dropdownOptions = fetchedModels.filter((m) => m !== form.model.trim());
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h2 className="text-lg font-semibold text-slate-800">模型设置</h2>
+        <h2 className="text-lg font-semibold text-slate-800">{isEmbedding ? '词嵌入设置' : '模型设置'}</h2>
         <button
           type="button"
           onClick={openCreate}
           data-testid="new-profile-button"
           className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700"
         >
-          新建模型配置
+          新建{resourceName}
         </button>
       </div>
 
@@ -382,7 +429,7 @@ export default function SettingsPage() {
         <div className="text-sm text-slate-500">加载中…</div>
       ) : profiles.length === 0 ? (
         <div className="rounded-md border border-dashed border-slate-300 px-4 py-8 text-center text-sm text-slate-500">
-          暂无模型配置，点击右上角「新建模型配置」开始。
+          暂无{resourceName}，点击右上角「新建{resourceName}」开始。
         </div>
       ) : (
         <div className="overflow-hidden rounded-md border border-slate-200">
@@ -402,11 +449,7 @@ export default function SettingsPage() {
                   <td className="px-3 py-2 text-slate-800">{profile.name}</td>
                   <td className="px-3 py-2 font-mono text-xs text-slate-500">{profile.base_url}</td>
                   <td className="px-3 py-2">
-                    <div className="flex flex-wrap gap-1">
-                      {profile.models.map((m) => (
-                        <span key={m} className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">{m}</span>
-                      ))}
-                    </div>
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">{profile.model}</span>
                   </td>
                   <td className="px-3 py-2">
                     {profile.is_default ? (
@@ -455,10 +498,10 @@ export default function SettingsPage() {
                   <div className="provider-grid">
                     <ProviderCard
                       preset={customProvider}
-                      subtitle="手动填写 Base URL 与模型"
+                      subtitle={`手动填写 Base URL 与${modelNoun}`}
                       onClick={() => chooseProvider(customProvider)}
                     />
-                    {providerPresets.map((preset) => (
+                    {activeProviderPresets.map((preset) => (
                       <ProviderCard
                         key={preset.key}
                         preset={preset}
@@ -497,7 +540,7 @@ export default function SettingsPage() {
                         data-testid="base-url-input"
                         className="w-full rounded-md border border-slate-300 px-2 py-1.5 font-mono text-sm"
                       />
-                      <p className="mt-1 text-xs text-slate-400">填写兼容 OpenAI 的接口地址</p>
+                      <p className="mt-1 text-xs text-slate-400">填写兼容 OpenAI 的{isEmbedding ? '词嵌入' : ''}接口地址</p>
                     </div>
                   )}
 
@@ -517,28 +560,20 @@ export default function SettingsPage() {
                   </div>
 
                   <div>
-                    <label className="mb-1 block text-sm font-medium text-slate-700">模型（可多选）</label>
+                    <label className="mb-1 block text-sm font-medium text-slate-700">{modelNoun}</label>
                     <div className="relative">
                       <div className="flex flex-wrap items-center gap-1 rounded-md border border-slate-300 px-2 py-1.5">
-                        {form.model.map((m) => (
-                          <span key={m} className="inline-flex items-center gap-1 rounded bg-blue-50 px-1.5 py-0.5 text-xs text-blue-700">
-                            {m}
-                            <button type="button" onClick={() => removeModel(m)} className="text-blue-400 hover:text-blue-700">✕</button>
-                          </span>
-                        ))}
                         <input
                           type="text"
-                          value={modelInput}
-                          onChange={(e) => setModelInput(e.target.value)}
+                          value={form.model}
+                          onChange={(e) => setForm((prev) => ({ ...prev, model: e.target.value }))}
                           onFocus={handleFetchModels}
                           onBlur={() => setTimeout(() => setShowModelDropdown(false), 150)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              addModel(modelInput);
-                            }
-                          }}
-                          placeholder={form.model.length === 0 ? '聚焦以拉取模型列表，或直接输入模型 ID 后回车' : '输入模型 ID 后回车添加'}
+                          placeholder={
+                            canFetchModels
+                              ? `聚焦以拉取${modelNoun}列表并选择，或直接输入模型 ID`
+                              : `输入${modelNoun} ID`
+                          }
                           data-testid="models-input"
                           className="min-w-[12rem] flex-1 border-none px-1 py-0.5 text-sm outline-none"
                         />
@@ -554,7 +589,7 @@ export default function SettingsPage() {
                               <button
                                 key={m}
                                 type="button"
-                                onMouseDown={(e) => { e.preventDefault(); addModel(m); }}
+                                onMouseDown={(e) => { e.preventDefault(); chooseModel(m); }}
                                 className="block w-full px-3 py-1.5 text-left text-sm text-slate-700 hover:bg-slate-50"
                               >
                                 {m}
@@ -565,7 +600,9 @@ export default function SettingsPage() {
                       )}
                     </div>
                     <p className="mt-1 text-xs text-slate-400">
-                      聚焦可自动获取云端模型列表并多选；端点不支持模型列表时，可直接输入模型 ID 后回车
+                      {canFetchModels
+                        ? `聚焦可自动获取云端${modelNoun}列表并选择；端点不支持模型列表时，可直接输入模型 ID`
+                        : `该服务商未提供可用的${modelNoun}列表接口，请直接输入模型 ID`}
                     </p>
                   </div>
                 </div>
@@ -573,7 +610,19 @@ export default function SettingsPage() {
             </div>
             {step === 'form' && (
               <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3">
-                <div>
+                <div className="flex items-center gap-3">
+                  {!editing && isEmbedding && (
+                    <label className="flex items-center gap-1.5 text-sm text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={setAsDefault}
+                        onChange={(e) => setSetAsDefault(e.target.checked)}
+                        data-testid="set-default-checkbox"
+                        className="h-4 w-4 rounded border-slate-300"
+                      />
+                      设为默认
+                    </label>
+                  )}
                   {!editing && (
                     <button type="button" onClick={() => setStep('provider')} className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50">上一步</button>
                   )}
@@ -587,7 +636,7 @@ export default function SettingsPage() {
                     data-testid="save-profile-button"
                     className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                   >
-                    {saving ? '保存中…' : '保存'}
+                    {saving ? (isEmbedding ? '校验并保存中…' : '保存中…') : '保存'}
                   </button>
                 </div>
               </div>

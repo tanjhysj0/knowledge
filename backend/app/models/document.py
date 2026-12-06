@@ -30,6 +30,10 @@ class Document(Base):
     )
     # #63：索引处理失败原因（status=failed 时写入）；可空，处理成功/存量记录为空。
     error_message = Column(Text, nullable=True)
+    # 当前索引使用的词嵌入模型名（索引成功时写回，列表展示用）。
+    embedding_model = Column(String(255), nullable=True)
+    # 当前索引使用的词嵌入配置 id；为空表示使用系统默认（settings）模型。
+    embedding_profile_id = Column(String(36), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 

@@ -10,7 +10,12 @@ from fastapi import HTTPException
 
 from app.api import documents as documents_api
 from app.services import documents as document_service
-from app.services.documents import DocumentNotFoundError, DocumentNotFailedError
+from app.services.documents import (
+    DocumentBusyError,
+    DocumentNotFoundError,
+    EmbeddingDimensionMismatchError,
+    EmbeddingProfileInvalidError,
+)
 
 
 def _fake_background_tasks():
@@ -205,7 +210,7 @@ class TestListRouteStatusFilter:
 
 
 class TestReindexRoute:
-    """#65：重试索引——failed 重置 pending 并重新入队，非 failed 拒绝。"""
+    """重建索引——可选词嵌入配置、维度校验与处理中拒绝。"""
 
     @pytest.mark.asyncio
     async def test_reindex_enqueues_index_task_and_returns_document(self):
@@ -223,11 +228,79 @@ class TestReindexRoute:
                 background_tasks=background_tasks,
             )
 
-        # #80：无 E2E 头时 e2e_mock 为 False。
+        # #80：无 E2E 头时 e2e_mock 为 False；未选配置时沿用当前模型。
         background_tasks.add_task.assert_called_once_with(
-            document_service.process_document_index, 42, e2e_mock=False
+            document_service.process_document_index,
+            42,
+            e2e_mock=False,
+            embedding_profile_id=None,
         )
         assert result.id == 42
+
+    @pytest.mark.asyncio
+    async def test_reindex_forwards_selected_embedding_profile(self):
+        background_tasks = _fake_background_tasks()
+        payload = SimpleNamespace(embedding_profile_id="profile-1")
+
+        with patch.object(
+            document_service,
+            "validate_rebuild_embedding",
+            new=AsyncMock(),
+        ) as mock_validate, patch.object(
+            document_service,
+            "requeue_document_index",
+            new=AsyncMock(return_value=_uploaded_document(42)),
+        ) as mock_requeue:
+            await documents_api.reindex_document(
+                request=None,
+                document_id=42,
+                db=object(),
+                background_tasks=background_tasks,
+                payload=payload,
+            )
+
+        # 先校验（存在性 + 维度），通过后才重置并入队。
+        mock_validate.assert_awaited_once()
+        assert mock_validate.await_args.args[1] == "profile-1"
+        assert mock_requeue.await_args.kwargs["embedding_profile_id"] == "profile-1"
+        background_tasks.add_task.assert_called_once_with(
+            document_service.process_document_index,
+            42,
+            e2e_mock=False,
+            embedding_profile_id="profile-1",
+        )
+
+    @pytest.mark.asyncio
+    async def test_reindex_dimension_mismatch_returns_400(self):
+        background_tasks = _fake_background_tasks()
+
+        with patch.object(
+            document_service,
+            "validate_rebuild_embedding",
+            new=AsyncMock(
+                side_effect=EmbeddingDimensionMismatchError(
+                    "所选模型输出 1536 维向量，与现有索引 1024 维不一致"
+                )
+            ),
+        ), patch.object(
+            document_service,
+            "requeue_document_index",
+            new=AsyncMock(),
+        ) as mock_requeue:
+            with pytest.raises(HTTPException) as exc:
+                await documents_api.reindex_document(
+                    request=None,
+                    document_id=42,
+                    db=object(),
+                    background_tasks=background_tasks,
+                    payload=SimpleNamespace(embedding_profile_id="profile-1"),
+                )
+
+        assert exc.value.status_code == 400
+        assert "1536" in exc.value.detail
+        # 校验失败不得重置状态，也不得入队后台任务。
+        mock_requeue.assert_not_awaited()
+        background_tasks.add_task.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_reindex_missing_document_returns_404(self):
@@ -247,16 +320,14 @@ class TestReindexRoute:
         assert exc.value.status_code == 404
 
     @pytest.mark.asyncio
-    async def test_reindex_non_failed_document_returns_409(self):
+    async def test_reindex_processing_document_returns_409(self):
         background_tasks = _fake_background_tasks()
 
         with patch.object(
             document_service,
             "requeue_document_index",
             new=AsyncMock(
-                side_effect=DocumentNotFailedError(
-                    "Document is ready, only failed documents can be re-indexed"
-                )
+                side_effect=DocumentBusyError("文档正在索引中，请稍后重建")
             ),
         ):
             with pytest.raises(HTTPException) as exc:
@@ -269,4 +340,27 @@ class TestReindexRoute:
 
         assert exc.value.status_code == 409
         # 被拒绝时不得入队索引任务。
+        background_tasks.add_task.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_reindex_invalid_embedding_profile_returns_400(self):
+        background_tasks = _fake_background_tasks()
+
+        with patch.object(
+            document_service,
+            "validate_rebuild_embedding",
+            new=AsyncMock(
+                side_effect=EmbeddingProfileInvalidError("词嵌入配置 missing 不存在")
+            ),
+        ):
+            with pytest.raises(HTTPException) as exc:
+                await documents_api.reindex_document(
+                    request=None,
+                    document_id=42,
+                    db=object(),
+                    background_tasks=background_tasks,
+                    payload=SimpleNamespace(embedding_profile_id="missing"),
+                )
+
+        assert exc.value.status_code == 400
         background_tasks.add_task.assert_not_called()

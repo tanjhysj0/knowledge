@@ -67,15 +67,9 @@ class ModelListUnavailableError(ModelProfileError):
 # ----------------- 工具 -----------------
 
 
-def normalize_models(models: list[str]) -> list[str]:
-    """去空白、去重，保留用户选择的顺序（对齐 Euler normalizeModels）。"""
-    result: list[str] = []
-    for model in models or []:
-        model = (model or "").strip()
-        if not model or model in result:
-            continue
-        result.append(model)
-    return result
+def normalize_model(value: str | None) -> str:
+    """模型名去空白；空值返回空串（上层据此判必填）。"""
+    return (value or "").strip()
 
 
 def _valid_env_name(name: str) -> bool:
@@ -88,20 +82,13 @@ def _valid_env_name(name: str) -> bool:
     return all(ch.isalnum() or ch == "_" for ch in name)
 
 
-def _pick_model(models: list[str], requested: str) -> str:
-    """选定模型不在列表时回退到第一个（对齐 Euler pickModel）。"""
-    if requested in models:
-        return requested
-    return models[0] if models else requested
-
-
 def to_response(row: ModelProfile) -> ModelProfileResponse:
     """ORM 行 -> 响应（不含 API Key）。"""
     return ModelProfileResponse(
         id=row.id,
         name=row.name,
         base_url=row.base_url,
-        models=list(row.models or []),
+        model=row.model or "",
         secret_kind=row.secret_kind,
         secret_ref=row.secret_ref,
         is_default=bool(row.is_default),
@@ -151,17 +138,17 @@ async def create_profile(
 ) -> ModelProfileResponse:
     """``POST /api/model-profiles``。
 
-    - ``name`` / ``base_url`` / ``models`` 至少一个，缺一不可。
+    - ``name`` / ``base_url`` / ``model`` 缺一不可。
     - ``secret_kind`` 为 keychain 时 ``api_key`` 必填；environment 时
       ``api_key`` 必须为空且 ``secret_ref`` 是合法环境变量名。
     - 列表为空时强制设为默认；``is_default=True`` 时先降级既有默认再插入。
     """
     name = (payload.name or "").strip()
     base_url = (payload.base_url or "").strip()
-    models = normalize_models(payload.models)
-    if not name or not base_url or not models:
+    model = normalize_model(payload.model)
+    if not name or not base_url or not model:
         raise ModelProfileInvalidInputError(
-            "名称、Base URL 与至少一个模型均为必填"
+            "名称、Base URL 与模型均为必填"
         )
     secret_kind = (payload.secret_kind or "keychain").strip()
     secret_ref = (payload.secret_ref or "").strip()
@@ -191,7 +178,7 @@ async def create_profile(
         id=str(uuid.uuid4()),
         name=name,
         base_url=base_url,
-        models=models,
+        model=model,
         secret_kind=secret_kind,
         secret_ref=secret_ref,
         is_default=is_default,
@@ -239,11 +226,11 @@ async def update_profile(
         if not base_url:
             raise ModelProfileInvalidInputError("Base URL 不能为空")
         row.base_url = base_url
-    if payload.models is not None:
-        models = normalize_models(payload.models)
-        if not models:
-            raise ModelProfileInvalidInputError("至少保留一个模型")
-        row.models = models
+    if payload.model is not None:
+        model = normalize_model(payload.model)
+        if not model:
+            raise ModelProfileInvalidInputError("模型不能为空")
+        row.model = model
     if payload.secret_ref is not None:
         row.secret_ref = payload.secret_ref.strip()
 
@@ -392,7 +379,7 @@ async def sync_runtime_from_db(db: AsyncSession) -> None:
     """把默认模型配置镜像进运行时单例（启动加载与写路径后调用）。
 
     ``provider_type`` 恒为 ``openai``（Euler 全协议兼容），``model_name``
-    取默认配置的第一个模型，``api_key`` 从密钥存储解密。无配置或密钥缺失
+    取默认配置的唯一模型，``api_key`` 从密钥存储解密。无配置或密钥缺失
     时重置为未配置空态。
     """
     rows = await list_profile_rows(db)
@@ -407,7 +394,7 @@ async def sync_runtime_from_db(db: AsyncSession) -> None:
         )
     except Exception:  # noqa: BLE001
         api_key = ""
-    model_name = _pick_model(list(default.models or []), "")
+    model_name = default.model or ""
     set_runtime_model(
         RuntimeModelConfig(
             provider_type=_RUNTIME_PROVIDER_TYPE,

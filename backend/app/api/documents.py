@@ -15,15 +15,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.models.schemas import DocumentResponse, PaginatedDocumentsResponse
+from app.models.schemas import (
+    DocumentReindexRequest,
+    DocumentResponse,
+    PaginatedDocumentsResponse,
+)
 from app.services.llm import is_e2e_mock_request
 from app.services.documents import (
     ALLOWED_COVER_EXTS,
     CoverTooLargeError,
     CoverTypeError,
+    DocumentBusyError,
     DocumentNotFoundError,
-    DocumentNotFailedError,
     DocumentTitleError,
+    EmbeddingDimensionMismatchError,
+    EmbeddingProfileInvalidError,
 )
 from app.services import documents as document_service
 
@@ -194,28 +200,47 @@ async def reindex_document(
     document_id: int,
     request: Request,
     background_tasks: BackgroundTasks,
+    payload: Optional[DocumentReindexRequest] = None,
     db: AsyncSession = Depends(get_db),
 ):
-    """重试索引（#65）：failed 小说重置 pending 并重新入队后台处理。
+    """重建索引：可重新选择词嵌入模型，重置 pending 并重新入队后台处理。
 
-    仅 failed 可重试（其余状态 409）；成功后经 BackgroundTasks 入队与
-    首次上传相同的处理链路，进度照常写回小说表。
+    与首次上传共用同一处理链路，进度照常写回小说表；``ready``/``failed``/
+    ``pending`` 均可重建，仅 ``processing``（正在索引）返回 409。
 
-    #80：E2E mock 标志与上传端点一致，由请求头解析透传。
+    选中词嵌入配置时先校验维度：所选模型输出维度必须与现有向量列一致，
+    否则返回 400（维度不同会触发向量表删表重建，清空全部小说向量）。
+
+    #80：E2E mock 标志与上传端点一致，由请求头解析透传；mock 下不真实
+    调用服务商端点，沿用全局 provider 生成向量。
     """
+    e2e_mock = is_e2e_mock_request(request)
+    embedding_profile_id = (
+        payload.embedding_profile_id if payload is not None else None
+    )
+
     try:
+        if embedding_profile_id:
+            await document_service.validate_rebuild_embedding(
+                db, embedding_profile_id, e2e_mock=e2e_mock
+            )
         document = await document_service.requeue_document_index(
-            db=db, document_id=document_id
+            db=db,
+            document_id=document_id,
+            embedding_profile_id=embedding_profile_id,
         )
     except DocumentNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except DocumentNotFailedError as exc:
+    except DocumentBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (EmbeddingProfileInvalidError, EmbeddingDimensionMismatchError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    # #65：与首次上传共用同一后台处理链路。
+    # 与首次上传共用同一后台处理链路；所选配置透传给后台任务。
     background_tasks.add_task(
         document_service.process_document_index,
         document.id,
-        e2e_mock=is_e2e_mock_request(request),
+        e2e_mock=e2e_mock,
+        embedding_profile_id=embedding_profile_id,
     )
     return document
