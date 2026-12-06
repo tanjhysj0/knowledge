@@ -28,3 +28,6 @@ backend/.env
 .coverage
 test-results
 .qoder-cn
+
+# 本机原生运行时：后端/前端进程 PID 与日志
+.run/

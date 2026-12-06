@@ -58,8 +58,11 @@ make docker-up    # 等价于 docker compose up -d --build
 
 | 操作 | 命令 |
 |------|------|
+| 启动（复用现有镜像） | `make start` |
+| 停止 | `make stop` |
+| 重启（停止 → 重建全部镜像 → 启动） | `make restart` |
 | 启动（含重建） | `make docker-up` |
-| 停止 | `make docker-down` |
+| 停止（旧别名） | `make docker-down` |
 | 查看日志 | `make docker-logs` |
 | 仅构建镜像 | `make docker-build` |
 

@@ -20,7 +20,14 @@ sse-starlette==2.0.0
 sentence-transformers>=3.0.0  # 本地 bge-m3 embedding provider（#30）
 torch>=2.0.0  # sentence-transformers 推理后端（#30）
 numpy>=1.24.0  # sentence-transformers 依赖（#30）
-langgraph>=1.0.0  # #66：Evidence Agent 证据循环状态机
+# #66：Evidence Agent 证据循环状态机。
+# langgraph 不锁版本会随上游漂移：langchain-core 1.9.x + langsmith 0.16.x
+# 在 import langgraph.graph 时因 langsmith 的字符串前向引用求值失败，抛出
+# `NameError: name 'FeedbackConfigSchema' is not defined`，导致所有聊天接口
+# 崩溃。此处显式锁定已验证可用的组合（与本机开发环境一致），保证容器构建可复现。
+langgraph==1.2.10
+langchain-core==1.5.3
+langsmith==0.10.15
 jieba>=0.42.1  # #66：BM25 中文分词与实体抽取（实体/事件索引）
 pytest==8.2.0
 pytest-cov==4.1.0
