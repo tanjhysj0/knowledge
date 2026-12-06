@@ -1,0 +1,11 @@
+{
+  "name": "tiny-novel-golden",
+  "corpus": [
+    {"id": "n1", "text": "林黛玉进贾府，初见贾宝玉。"},
+    {"id": "n2", "text": "孙悟空大闹天宫，被压五行山。"}
+  ],
+  "queries": [
+    {"id": "g1", "text": "谁初见贾宝玉？", "relevant_ids": ["n1"], "reference_answer": "林黛玉初见贾宝玉。"},
+    {"id": "g2", "text": "谁被压五行山？", "relevant_ids": ["n2"], "reference_answer": "孙悟空被压五行山。"}
+  ]
+}

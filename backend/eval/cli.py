@@ -1,0 +1,530 @@
+"""评测命令行入口。
+
+在 ``backend`` 目录执行::
+
+    # 1. 创建独立评测库（可选；也可手动 createdb）
+    python -m eval.cli init-db --postgres-db knowledge_eval
+
+    # 2. 干跑：只校验数据集，不连库
+    python -m eval.cli retrieve --format beir --dataset tests/fixtures/eval/tiny_beir --dry-run
+
+    # 3. 检索层评测（默认 dense / bm25 / 混合）
+    python -m eval.cli retrieve --format beir \
+        --dataset /path/to/beir --strategies dense,bm25,dense+bm25 --k 10
+
+    # 4. 真实 RAG 端到端评测（禁止 MockLLM）
+    python -m eval.cli rag --dataset tests/fixtures/eval/tiny_golden.json --save-per-query
+
+    # 5. 从 HuggingFace 导出 C-MTEB 数据集到 BEIR 目录
+    python -m eval.cli prepare-hf --name C-MTEB/DuRetrieval --out /path/to/beir
+"""
+import argparse
+import asyncio
+import os
+import re
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import List, Optional, Sequence
+
+
+def _add_db_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--postgres-db",
+        default="knowledge_eval",
+        help="评测数据库名（默认 knowledge_eval，禁止默认使用业务库）",
+    )
+    parser.add_argument("--postgres-host", default=None)
+    parser.add_argument("--postgres-port", type=int, default=None)
+    parser.add_argument("--postgres-user", default=None)
+    parser.add_argument("--postgres-password", default=None)
+
+
+def _add_embedding_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--embedding-provider",
+        choices=["local", "http", "mock"],
+        default=None,
+        help="embedding provider；评测检索质量请用 local/http，mock 仅用于链路自检",
+    )
+    parser.add_argument("--embedding-model", default=None)
+    parser.add_argument("--embedding-api-url", default=None)
+    parser.add_argument("--embedding-dim", type=int, default=None)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m eval.cli",
+        description="RAG 检索层与真实端到端质量/时延评测",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    retrieve = sub.add_parser("retrieve", help="加载数据集并跑检索层评测")
+    retrieve.add_argument("--format", choices=["beir", "golden"], default="beir")
+    retrieve.add_argument("--dataset", required=True, help="BEIR 目录或 golden JSON 文件")
+    retrieve.add_argument("--name", default=None, help="覆盖数据集名")
+    retrieve.add_argument("--qrels-split", default=None, help="指定 qrels 分片名")
+    retrieve.add_argument(
+        "--strategies",
+        default="dense,bm25,dense+bm25",
+        help="逗号分隔的策略组合；用 + 表示混合，如 dense,bm25,dense+bm25",
+    )
+    retrieve.add_argument("--k", type=int, default=10)
+    retrieve.add_argument("--retrieval-top-k", type=int, default=None)
+    retrieve.add_argument("--fused-top-n", type=int, default=None)
+    retrieve.add_argument(
+        "--query-timeout-sec",
+        type=float,
+        default=30.0,
+        help="单 query 超时上限；超时按该上限计入时延分布",
+    )
+    retrieve.add_argument(
+        "--warmup",
+        type=int,
+        default=1,
+        help="每种策略预热 query 数；首次预热作为冷启动单列",
+    )
+    retrieve.add_argument(
+        "--with-qrels-only",
+        action="store_true",
+        help="只保留有相关标注的 query，并在 --limit-queries 之前过滤",
+    )
+    retrieve.add_argument("--limit-queries", type=int, default=None)
+    retrieve.add_argument(
+        "--scope",
+        choices=["manifest", "all"],
+        default="manifest",
+        help="检索范围：manifest=只检索本次评测文档；all=检索整库（需独立评测库）",
+    )
+    retrieve.add_argument("--work-dir", default=None)
+    retrieve.add_argument("--output", default=None)
+    retrieve.add_argument("--batch-size", type=int, default=32)
+    retrieve.add_argument(
+        "--no-reset",
+        action="store_true",
+        help="复用已有 manifest，不重建索引",
+    )
+    retrieve.add_argument(
+        "--dry-run", action="store_true", help="只校验数据集并打印统计，不连库"
+    )
+    retrieve.add_argument(
+        "--save-per-query", action="store_true", help="在 JSON 中保存逐 query 排序"
+    )
+    retrieve.add_argument(
+        "--allow-non-eval-db",
+        action="store_true",
+        help="允许在库名不含 eval 的数据库上运行（危险）",
+    )
+    _add_db_args(retrieve)
+    _add_embedding_args(retrieve)
+
+    rag = sub.add_parser("rag", help="真实 RAGService 流式端到端质量与时延评测")
+    rag.add_argument("--format", choices=["golden"], default="golden")
+    rag.add_argument("--dataset", required=True, help="含 reference_answer 的 golden JSON")
+    rag.add_argument("--name", default=None)
+    rag.add_argument("--top-k", type=int, default=5)
+    rag.add_argument("--limit-queries", type=int, default=None)
+    rag.add_argument("--query-timeout-sec", type=float, default=120.0)
+    rag.add_argument("--warmup", type=int, default=1)
+    rag.add_argument(
+        "--llm-config-db",
+        default="docqa",
+        help="只读加载默认真实模型配置的业务库名",
+    )
+    rag.add_argument("--work-dir", default=None)
+    rag.add_argument("--output", default=None)
+    rag.add_argument("--batch-size", type=int, default=32)
+    rag.add_argument("--no-reset", action="store_true")
+    rag.add_argument("--save-per-query", action="store_true")
+    rag.add_argument("--allow-non-eval-db", action="store_true")
+    _add_db_args(rag)
+    _add_embedding_args(rag)
+
+    prepare = sub.add_parser(
+        "prepare-hf", help="从 HuggingFace 数据集导出 BEIR 目录"
+    )
+    prepare.add_argument("--name", required=True, help="HuggingFace 数据集名")
+    prepare.add_argument("--config", default=None, help="数据集 config 名")
+    prepare.add_argument("--out", required=True, help="输出 BEIR 目录")
+
+    init_db = sub.add_parser("init-db", help="创建独立评测数据库")
+    init_db.add_argument(
+        "--allow-non-eval-db",
+        action="store_true",
+        help="允许创建库名不含 eval 的数据库（危险）",
+    )
+    _add_db_args(init_db)
+    return parser
+
+
+def _ensure_eval_db(args: argparse.Namespace) -> None:
+    """拒绝默认在业务库上跑评测，避免误删/误写。"""
+    db_name = getattr(args, "postgres_db", "") or ""
+    if "eval" not in db_name.lower() and not getattr(
+        args, "allow_non_eval_db", False
+    ):
+        raise SystemExit(
+            f"拒绝在库 {db_name!r} 上运行评测：库名需包含 eval，"
+            "或显式加 --allow-non-eval-db。"
+        )
+
+
+def _set_env(args: argparse.Namespace) -> None:
+    """在导入 app 模块前设置环境变量（settings 在 import 时缓存）。"""
+    # 评测默认关闭 SQL echo，避免报告被 SQLAlchemy 日志淹没；
+    # 需要排查 SQL 时可在外部显式设置 APP_ENV=development。
+    os.environ.setdefault("APP_ENV", "production")
+    env_map = {
+        "POSTGRES_DB": args.postgres_db,
+        "POSTGRES_HOST": args.postgres_host,
+        "POSTGRES_PORT": args.postgres_port,
+        "POSTGRES_USER": args.postgres_user,
+        "POSTGRES_PASSWORD": args.postgres_password,
+        "EMBEDDING_PROVIDER": args.embedding_provider,
+        "EMBEDDING_MODEL": args.embedding_model,
+        "EMBEDDING_API_URL": args.embedding_api_url,
+        "EMBEDDING_DIM": args.embedding_dim,
+    }
+    for key, value in env_map.items():
+        if value is not None:
+            os.environ[key] = str(value)
+
+
+def _parse_strategy_sets(raw: str) -> List[List[str]]:
+    """``dense,bm25,dense+bm25`` → ``[["dense"], ["bm25"], ["dense","bm25"]]``。"""
+    groups: List[List[str]] = []
+    for part in raw.split(","):
+        names = [name.strip() for name in part.split("+") if name.strip()]
+        if not names:
+            continue
+        groups.append(list(dict.fromkeys(names)))
+    if not groups:
+        raise SystemExit("至少需要一个检索策略")
+    return groups
+
+
+def _print_stats(stats: dict) -> None:
+    print(f"数据集: {stats['name']}")
+    print(f"  corpus passages: {stats['corpus_count']}")
+    print(f"  queries:         {stats['query_count']}")
+    print(f"  有 qrels 的 query: {stats['queries_with_qrels']}")
+    print(f"  qrels 条目:      {stats['qrels_count']}")
+    print(f"  平均相关文档数:  {stats['avg_relevant_per_query']:.2f}")
+
+
+async def _run_retrieve(args: argparse.Namespace) -> None:
+    from app.core.config import get_settings
+    from eval.datasets import EvalDataset, dataset_stats, load_eval_dataset
+    from eval.ingest import dataset_slug, ingest_dataset
+    from eval.report import (
+        EvalReport,
+        print_summary,
+        write_report,
+        write_trec_runs,
+    )
+    from eval.runner import evaluate_dataset
+
+    dataset = load_eval_dataset(
+        args.format, Path(args.dataset), name=args.name, qrels_split=args.qrels_split
+    )
+    if args.with_qrels_only:
+        positive_qrels = dataset.qrels()
+        dataset = EvalDataset(
+            name=dataset.name,
+            corpus=dataset.corpus,
+            queries=[query for query in dataset.queries if query.id in positive_qrels],
+        )
+        dataset.validate()
+    if args.limit_queries:
+        if args.limit_queries <= 0:
+            raise SystemExit("--limit-queries 必须为正整数")
+        dataset = EvalDataset(
+            name=dataset.name,
+            corpus=dataset.corpus,
+            queries=dataset.queries[: args.limit_queries],
+        )
+        dataset.validate()
+
+    stats = dataset_stats(dataset)
+    _print_stats(stats)
+    strategy_sets = _parse_strategy_sets(args.strategies)
+    print(f"策略组合: {', '.join('+'.join(group) for group in strategy_sets)}")
+    print(f"指标截断 k: {args.k}")
+
+    if args.dry_run:
+        print("dry-run：数据集校验通过，未连接数据库、未执行检索。")
+        return
+
+    settings = get_settings()
+    if settings.embedding_provider == "mock":
+        print("警告：embedding_provider=mock 只适合链路自检，检索指标没有参考价值。")
+    print(
+        f"评测环境: db={settings.postgres_db} "
+        f"embedding={settings.embedding_provider}/{settings.embedding_model} "
+        f"dim={settings.embedding_dim}"
+    )
+
+    work_dir = Path(
+        args.work_dir or f"eval_work/{dataset_slug(dataset.name)}"
+    )
+    ingest = await ingest_dataset(
+        dataset,
+        work_dir,
+        batch_size=args.batch_size,
+        reset=not args.no_reset,
+        dataset_format=args.format,
+    )
+    print(
+        f"评测语料就绪: corpus={ingest.corpus_count} "
+        f"documents={len(ingest.document_ids)} "
+        f"耗时={ingest.elapsed_sec:.2f}s manifest={ingest.manifest_path}"
+    )
+
+    document_ids = ingest.document_ids if args.scope == "manifest" else None
+    results = await evaluate_dataset(
+        dataset,
+        ingest.document_to_external,
+        document_ids,
+        strategy_sets,
+        args.k,
+        retrieval_top_k=args.retrieval_top_k,
+        fused_top_n=args.fused_top_n,
+        timeout_sec=args.query_timeout_sec,
+        warmup=args.warmup,
+    )
+
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    out_dir = Path(
+        args.output or f"eval-results/{dataset_slug(dataset.name)}-{timestamp}"
+    )
+    report = EvalReport(
+        dataset=dataset.name,
+        corpus_count=dataset.corpus_count,
+        query_count=dataset.query_count,
+        evaluated_query_count=stats["queries_with_qrels"],
+        k=args.k,
+        embedding_provider=settings.embedding_provider,
+        embedding_model=settings.embedding_model,
+        db_name=settings.postgres_db,
+        strategies=results,
+        config={
+            "format": args.format,
+            "scope": args.scope,
+            "strategies": args.strategies,
+            "retrieval_top_k": args.retrieval_top_k or args.k,
+            "fused_top_n": args.fused_top_n or args.k,
+            "query_timeout_sec": args.query_timeout_sec,
+            "warmup": args.warmup,
+            "limit_queries": args.limit_queries,
+            "with_qrels_only": args.with_qrels_only,
+            "batch_size": args.batch_size,
+        },
+    )
+    write_report(report, out_dir, save_per_query=args.save_per_query)
+    write_trec_runs(report, out_dir)
+    print_summary(report)
+    print(f"报告目录: {out_dir}")
+
+
+async def _load_real_llm(args: argparse.Namespace):
+    """从指定业务库只读加载默认模型，并拒绝任何 Mock provider。"""
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+    from app.core.config import get_settings
+    from app.services.llm import (
+        get_llm_provider,
+        is_llm_configured,
+        reset_providers,
+    )
+    from app.services.model_profile import sync_runtime_from_db
+    from eval.rag_runner import ensure_real_llm_provider
+
+    settings = get_settings()
+    source_url = (
+        f"postgresql+asyncpg://{settings.postgres_user}:"
+        f"{settings.postgres_password}@{settings.postgres_host}:"
+        f"{settings.postgres_port}/{args.llm_config_db}"
+    )
+    engine = create_async_engine(source_url)
+    try:
+        async with AsyncSession(engine) as session:
+            await sync_runtime_from_db(session)
+    except Exception as exc:  # noqa: BLE001 — 模型配置错误应整批失败
+        raise SystemExit(
+            f"无法从库 {args.llm_config_db!r} 加载真实模型配置: {exc}"
+        ) from exc
+    finally:
+        await engine.dispose()
+
+    reset_providers()
+    configured, reason = is_llm_configured()
+    if not configured:
+        raise SystemExit(f"真实 LLM 未配置：{reason}")
+    provider = get_llm_provider()
+    ensure_real_llm_provider(provider)
+    from app.services.runtime_config import get_runtime_model
+
+    return get_runtime_model()
+
+
+async def _run_rag(args: argparse.Namespace) -> None:
+    from app.core.config import get_settings
+    from app.services.rag import RAGService
+    from eval.datasets import EvalDataset, dataset_stats, load_eval_dataset
+    from eval.ingest import dataset_slug, ingest_dataset
+    from eval.rag_runner import evaluate_rag_dataset
+    from eval.report import RagEvalReport, print_summary, write_report
+    from eval.trulens_adapter import SubprocessTruLensJudge
+
+    dataset = load_eval_dataset(args.format, Path(args.dataset), name=args.name)
+    if args.limit_queries:
+        if args.limit_queries <= 0:
+            raise SystemExit("--limit-queries 必须为正整数")
+        dataset = EvalDataset(
+            name=dataset.name,
+            corpus=dataset.corpus,
+            queries=dataset.queries[: args.limit_queries],
+        )
+        dataset.validate()
+    if args.top_k <= 0:
+        raise SystemExit("--top-k 必须为正整数")
+    _print_stats(dataset_stats(dataset))
+
+    runtime = await _load_real_llm(args)
+    print(f"真实回答/评审模型: {runtime.provider_type}/{runtime.model_name}")
+    settings = get_settings()
+    work_dir = Path(args.work_dir or f"eval_work/{dataset_slug(dataset.name)}")
+    ingest = await ingest_dataset(
+        dataset,
+        work_dir,
+        batch_size=args.batch_size,
+        reset=not args.no_reset,
+        dataset_format=args.format,
+    )
+    print(
+        f"评测语料就绪: corpus={ingest.corpus_count} "
+        f"documents={len(ingest.document_ids)}"
+    )
+
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    out_dir = Path(args.output or f"eval-results/{dataset_slug(dataset.name)}-rag-{timestamp}")
+    try:
+        judge = SubprocessTruLensJudge(
+            database_path=out_dir / "trulens.sqlite",
+            app_name=dataset_slug(dataset.name),
+            runtime=runtime,
+        )
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from exc
+
+    started = time.perf_counter()
+    try:
+        run = await evaluate_rag_dataset(
+            dataset,
+            document_ids=ingest.document_ids,
+            service_factory=RAGService,
+            judge=judge,
+            top_k=args.top_k,
+            timeout_sec=args.query_timeout_sec,
+            warmup=args.warmup,
+        )
+    finally:
+        judge.close()
+    elapsed = time.perf_counter() - started
+    report = RagEvalReport(
+        dataset=dataset.name,
+        corpus_count=dataset.corpus_count,
+        query_count=dataset.query_count,
+        top_k=args.top_k,
+        embedding_provider=settings.embedding_provider,
+        embedding_model=settings.embedding_model,
+        db_name=settings.postgres_db,
+        llm_model=runtime.model_name,
+        judge_model=runtime.model_name,
+        run=run,
+        config={
+            "format": args.format,
+            "query_timeout_sec": args.query_timeout_sec,
+            "warmup": args.warmup,
+            "limit_queries": args.limit_queries,
+            "no_reset": args.no_reset,
+            "llm_config_db": args.llm_config_db,
+            "strategies": "all_enabled",
+            "retrieval_fused_top_n": settings.retrieval_fused_top_n,
+            "evidence_max_iterations": settings.evidence_max_iterations,
+            "run_elapsed_sec": elapsed,
+            "trulens_db": str(out_dir / "trulens.sqlite"),
+            "mock_llm": False,
+        },
+    )
+    write_report(report, out_dir, save_per_query=args.save_per_query)
+    print_summary(report)
+    print(f"报告目录: {out_dir}")
+
+
+async def _run_init_db(args: argparse.Namespace) -> None:
+    import asyncpg
+
+    db_name = args.postgres_db
+    if not re.fullmatch(r"[A-Za-z0-9_\-]+", db_name or ""):
+        raise SystemExit(f"非法数据库名: {db_name!r}")
+
+    connect_kwargs = {"database": "postgres"}
+    if args.postgres_host:
+        connect_kwargs["host"] = args.postgres_host
+    if args.postgres_port:
+        connect_kwargs["port"] = args.postgres_port
+    if args.postgres_user:
+        connect_kwargs["user"] = args.postgres_user
+    if args.postgres_password:
+        connect_kwargs["password"] = args.postgres_password
+
+    conn = await asyncpg.connect(**connect_kwargs)
+    try:
+        exists = await conn.fetchval(
+            "SELECT 1 FROM pg_database WHERE datname = $1", db_name
+        )
+        if exists:
+            print(f"数据库 {db_name} 已存在")
+        else:
+            await conn.execute(f'CREATE DATABASE "{db_name}"')
+            print(f"已创建数据库 {db_name}")
+    finally:
+        await conn.close()
+
+
+def _run_prepare_hf(args: argparse.Namespace) -> None:
+    from eval.hf import export_hf_dataset
+
+    try:
+        dataset = export_hf_dataset(args.name, Path(args.out), config=args.config)
+    except ImportError as exc:
+        raise SystemExit(
+            "缺少 datasets 依赖，请先执行 make eval-install 或 pip install datasets"
+        ) from exc
+    print(
+        f"已导出 {dataset.name}: corpus={dataset.corpus_count} "
+        f"queries={dataset.query_count} → {args.out}"
+    )
+
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command in {"retrieve", "rag", "init-db"}:
+        _ensure_eval_db(args)
+    if args.command in {"retrieve", "rag"}:
+        _set_env(args)
+    if args.command == "retrieve":
+        asyncio.run(_run_retrieve(args))
+    elif args.command == "rag":
+        asyncio.run(_run_rag(args))
+    elif args.command == "init-db":
+        asyncio.run(_run_init_db(args))
+    elif args.command == "prepare-hf":
+        _run_prepare_hf(args)
+
+
+if __name__ == "__main__":
+    main()

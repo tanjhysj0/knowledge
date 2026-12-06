@@ -1,0 +1,9 @@
+# 评测专用依赖：不进入运行时 requirements.txt。
+# datasets 5.x 会拉取 huggingface-hub>=2，与当前 transformers 的 hub<2 约束冲突。
+datasets>=2.19.0,<5  # prepare-hf：从 HuggingFace 导出 C-MTEB / BEIR 数据集
+# 可选：用 ir_measures / trec_eval 复核指标；评测层默认使用纯 Python 指标实现，
+# 同时会输出 TREC run 文件，可直接交给 ir_measures 或 pytrec_eval。
+ir_measures>=0.4.0,<0.5
+# TruLens 2.17 的 OpenAI 适配器要求 openai<2，必须装入独立评测环境。
+trulens==2.17.0
+trulens-providers-openai==2.17.0

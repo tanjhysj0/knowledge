@@ -1,4 +1,4 @@
-.PHONY: help start stop restart test unit-test e2e-test install install-backend install-frontend deps-pull deps-up docker-build docker-up docker-down docker-logs services-up services-down
+.PHONY: help start stop restart test unit-test e2e-test eval-install eval-smoke eval-retrieval eval-rag eval-prepare-hf eval-db install install-backend install-frontend deps-pull deps-up docker-build docker-up docker-down docker-logs services-up services-down
 
 # 本机原生运行时目录：存放本地后端/前端进程的 PID 与日志（已 gitignore）。
 RUN_DIR := .run
@@ -19,6 +19,12 @@ help:
 	@echo "  make test            - Run all tests (unit + e2e)"
 	@echo "  make unit-test       - Run backend unit tests (pytest)"
 	@echo "  make e2e-test        - Run frontend E2E tests (Playwright)"
+	@echo "  make eval-install    - Install isolated eval deps (datasets/ir_measures/TruLens)"
+	@echo "  make eval-smoke      - Offline eval smoke check (no DB, no dataset download)"
+	@echo "  make eval-retrieval  - Run retrieval eval; pass EVAL_ARGS=\"--format beir --dataset <dir>\""
+	@echo "  make eval-rag        - Run real streaming RAG eval; pass EVAL_ARGS=\"--dataset <golden.json>\""
+	@echo "  make eval-prepare-hf - Export a HuggingFace dataset to BEIR dir; pass EVAL_ARGS"
+	@echo "  make eval-db         - Create the isolated eval database (EVAL_ARGS)"
 	@echo "  make docker-up       - 全容器模式：构建并启动完整栈（postgres/embedding/backend/frontend）"
 	@echo "  make docker-down     - 全容器模式：停止完整栈"
 	@echo "  make docker-logs     - Tail logs of all services"
@@ -53,6 +59,46 @@ E2E_WORKERS := 1
 endif
 e2e-test:
 	cd frontend && npx playwright test --workers=$(E2E_WORKERS)
+
+# 评测参数：通过 make eval-retrieval / eval-rag EVAL_ARGS="..." 传入。
+EVAL_ARGS ?=
+EVAL_VENV := backend/.venv-eval
+EVAL_PYTHON := $(EVAL_VENV)/bin/python
+EVAL_DEPS_STAMP := $(EVAL_VENV)/.installed
+
+# TruLens OpenAI 适配器要求 openai<2，与生产 openai>=2 隔离到独立环境。
+eval-install: $(EVAL_DEPS_STAMP)
+
+$(EVAL_DEPS_STAMP): backend/requirements-eval.txt
+	python3 -m venv --system-site-packages $(EVAL_VENV)
+	$(EVAL_PYTHON) -m pip install -r backend/requirements-eval.txt -q
+	SSL_CERT_FILE=$$(python3 -c 'import certifi; print(certifi.where())') \
+		$(EVAL_PYTHON) -m nltk.downloader -d $(EVAL_VENV)/nltk_data punkt_tab
+	touch $@
+
+# 离线自检：只跑评测单测 + 数据集干跑，不连库、不下载公开数据。
+eval-smoke: eval-install
+	cd backend && .venv-eval/bin/python -m pytest tests/test_eval_*.py -q
+	cd backend && .venv-eval/bin/python -m eval.cli retrieve --format beir --dataset tests/fixtures/eval/tiny_beir --dry-run
+
+# 检索层公开数据集评测（默认 dense / bm25 / 混合）。
+eval-retrieval: eval-install
+	cd backend && .venv-eval/bin/python -m eval.cli retrieve $(EVAL_ARGS)
+
+# 真实 RAGService 流式端到端评测（禁止 MockLLM）。
+# 主进程沿用生产依赖；仅 TruLens 子进程使用 OpenAI 1.x 的隔离环境。
+eval-rag: eval-install
+	cd backend && SSL_CERT_FILE=$$(python3 -c 'import certifi; print(certifi.where())') \
+		NLTK_DATA=.venv-eval/nltk_data TRULENS_JUDGE_PYTHON=.venv-eval/bin/python \
+		python3 -m eval.cli rag $(EVAL_ARGS)
+
+# 从 HuggingFace 导出 C-MTEB/BEIR 数据集到 BEIR 目录。
+eval-prepare-hf: eval-install
+	cd backend && .venv-eval/bin/python -m eval.cli prepare-hf $(EVAL_ARGS)
+
+# 创建独立评测数据库（默认 knowledge_eval）。
+eval-db:
+	cd backend && python3 -m eval.cli init-db $(EVAL_ARGS)
 
 # 第三方依赖镜像缺失时先拉取，已存在则直接复用（不重复 pull）。
 deps-pull:

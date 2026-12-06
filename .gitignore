@@ -31,3 +31,8 @@ test-results
 
 # 本机原生运行时：后端/前端进程 PID 与日志
 .run/
+
+# 评测独立环境、工作目录与报告（本地生成，不纳入版本管理）
+.venv-eval/
+eval_work/
+eval-results/
