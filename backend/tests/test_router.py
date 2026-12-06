@@ -30,12 +30,11 @@ EXPECTED_METHODS = {
     "/api/conversations/{conversation_id}/messages": {"GET"},
     # #45：聊天页 preflight 用的 LLM 可用性端点
     "/api/llm/status": {"GET"},
-    # #68：模型列表 CRUD 五端点
-    "/api/models": {"GET", "POST"},
-    # #69：模型列表拉取代理
-    "/api/models/fetch": {"POST"},
-    "/api/models/{model_id}": {"DELETE", "PUT"},
-    "/api/models/{model_id}/default": {"PUT"},
+    # 模型配置（对齐 ../Euler）：/api/model-profiles CRUD + 远程模型拉取
+    "/api/model-profiles": {"GET", "POST"},
+    "/api/model-profiles/models": {"POST"},
+    "/api/model-profiles/{profile_id}": {"DELETE", "PUT"},
+    "/api/model-profiles/{profile_id}/default": {"PUT"},
 }
 
 

@@ -1,3 +1,6 @@
+import json
+import uuid
+
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase
 from app.core.config import get_settings
@@ -60,6 +63,9 @@ async def init_db():
         )
         # #80：GraphRAG 图谱表（实体表 + 三元组关系表）随 create_all 建表。
         from app.models.graph import GraphEntity, GraphRelation  # noqa: F401
+        # 模型配置表（model_profiles）与密钥表（model_profile_secrets）。
+        from app.models.model_profile import ModelProfile  # noqa: F401
+        from app.models.model_secret import ModelProfileSecret  # noqa: F401
 
         async with engine.begin() as conn:
             # #71：dense 向量存储迁至 pgvector——扩展必须先于 create_all：
@@ -138,5 +144,62 @@ async def init_db():
                 "ON conversations (client_id, document_id) "
                 "WHERE document_id IS NOT NULL"
             )
+            # 一次性迁移：旧 llm_models（明文 api_key + 单模型 + provider_type）
+            # → 新 model_profiles（对齐 ../Euler）+ model_profile_secrets
+            # （api_key 加密存库）。仅在新表为空时执行，成功后删旧表；失败保留旧表
+            # 不阻断启动（运行时从新表读，空则未配置）。
+            await _migrate_llm_models(conn)
     except Exception as e:
         print(f"Database initialization skipped: {e}")
+
+
+async def _migrate_llm_models(conn) -> None:
+    """把旧 llm_models 数据迁入 model_profiles + model_profile_secrets。"""
+    from app.services.secret_store import encrypt_secret  # 局部导入避免循环
+
+    exists = (
+        await conn.exec_driver_sql("SELECT to_regclass('llm_models')")
+    ).scalar()
+    if not exists:
+        return
+    count = (
+        await conn.exec_driver_sql("SELECT count(*) FROM model_profiles")
+    ).scalar()
+    if count:
+        # 新表已有数据，不重复迁移（幂等）。
+        await conn.exec_driver_sql("DROP TABLE IF EXISTS llm_models")
+        return
+
+    rows = (
+        await conn.exec_driver_sql(
+            "SELECT provider_type, base_url, model_name, api_key, is_default "
+            "FROM llm_models ORDER BY id"
+        )
+    ).fetchall()
+    for provider_type, base_url, model_name, api_key, is_default in rows:
+        pid = str(uuid.uuid4())
+        ref = f"profile/{pid}"
+        name = model_name or base_url or provider_type
+        await conn.exec_driver_sql(
+            f"INSERT INTO model_profiles "
+            f"(id, name, base_url, models, secret_kind, secret_ref, "
+            f"is_default, created_at, updated_at) VALUES ("
+            f"'{pid}', '{_sql_escape(name)}', '{_sql_escape(base_url or '')}', "
+            f"CAST('{json.dumps([model_name] if model_name else [])}' AS jsonb), "
+            f"'keychain', '{ref}', "
+            f"{'true' if is_default else 'false'}, now(), now())"
+        )
+        if api_key:
+            enc = encrypt_secret(api_key)
+            await conn.exec_driver_sql(
+                f"INSERT INTO model_profile_secrets "
+                f"(secret_ref, value_enc, updated_at) VALUES "
+                f"('{ref}', '{_sql_escape(enc)}', now()) "
+                f"ON CONFLICT (secret_ref) DO UPDATE SET value_enc = EXCLUDED.value_enc"
+            )
+    await conn.exec_driver_sql("DROP TABLE IF EXISTS llm_models")
+
+
+def _sql_escape(value: str) -> str:
+    """极简 SQL 字符串转义（仅用于迁移内部受控数据，不对外暴露）。"""
+    return (value or "").replace("'", "''")

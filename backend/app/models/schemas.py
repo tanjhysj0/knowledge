@@ -121,59 +121,73 @@ class PaginatedDocumentsResponse(BaseModel):
     total_pages: int
 
 
-# ----------------- 模型列表（#68） -----------------
+# ----------------- 模型配置 Model Profile（对齐 ../Euler） -----------------
 
-class LLMModelCreate(BaseModel):
-    """``POST /api/models`` 请求体。列表为空时 ``is_default`` 必须为 true。"""
 
-    provider_type: Literal["openai", "anthropic"]
+class ModelProfileCreate(BaseModel):
+    """``POST /api/model-profiles`` 请求体。
+
+    ``secret_kind`` 为 keychain 时 ``api_key`` 必填（加密存库）；
+    为 environment 时 ``api_key`` 必须为空、``secret_ref`` 为环境变量名。
+    列表为空时新增会被强制设为默认。
+    """
+
+    name: str = Field(default="", max_length=255)
     base_url: str = Field(default="", max_length=512)
-    model_name: str = Field(default="", max_length=255)
-    api_key: str = Field(default="", max_length=512)
+    models: list[str] = Field(default_factory=list)
+    secret_kind: Literal["keychain", "environment"] = "keychain"
+    secret_ref: str = Field(default="", max_length=255)
+    api_key: str = Field(default="", max_length=1024)
     is_default: bool = False
 
 
-class LLMModelUpdate(BaseModel):
-    """``PUT /api/models/{id}`` 请求体。
+class ModelProfileUpdate(BaseModel):
+    """``PUT /api/model-profiles/{id}`` 请求体。
 
-    全部字段可选；``api_key`` 留空（缺省或空串）表示保持原值。
-    默认切换不在此端点（走 ``PUT /api/models/{id}/default``）。
+    全部字段可选；``api_key`` 留空（缺省或空串）表示保持原密钥。
+    默认切换不在此端点（走 ``PUT /api/model-profiles/{id}/default``）。
     """
 
-    provider_type: Optional[Literal["openai", "anthropic"]] = None
+    name: Optional[str] = Field(default=None, max_length=255)
     base_url: Optional[str] = Field(default=None, max_length=512)
-    model_name: Optional[str] = Field(default=None, max_length=255)
-    api_key: Optional[str] = Field(default=None, max_length=512)
+    models: Optional[list[str]] = None
+    secret_ref: Optional[str] = Field(default=None, max_length=255)
+    api_key: Optional[str] = Field(default=None, max_length=1024)
 
 
-class LLMModelResponse(BaseModel):
-    """模型记录响应：``api_key`` 脱敏为 ``api_key_masked``。"""
+class ModelProfileResponse(BaseModel):
+    """模型配置响应：**不包含 api_key**（密钥由 secret_store 加密存库）。"""
 
-    id: int
-    provider_type: str
+    id: str
+    name: str
     base_url: str
-    model_name: str
-    api_key_masked: str
+    models: list[str]
+    secret_kind: str
+    secret_ref: str
     is_default: bool
     created_at: datetime
     updated_at: datetime
 
 
-# ----------------- 模型列表拉取（#69） -----------------
+# ----------------- 远程模型列表拉取（对齐 ../Euler /model-profiles/models） -----------------
 
-class ModelListFetchRequest(BaseModel):
-    """``POST /api/models/fetch`` 请求体：后端代理拉取 provider 模型列表。
 
-    ``api_key`` 仅透传给上游 provider，不落库、不在任何响应中回传。
+class ModelProfileListModelsRequest(BaseModel):
+    """``POST /api/model-profiles/models`` 请求体：代理拉取 provider 模型列表。
+
+    优先用 ``api_key``；为空时按 ``profile_id`` 回退已存密钥，再回退
+    ``secret_ref`` 环境变量。``api_key`` 仅透传给上游，不落库、不回传。
     """
 
-    provider_type: Literal["openai", "anthropic"]
     base_url: str = Field(default="", max_length=512)
-    api_key: str = Field(default="", max_length=512)
+    api_key: Optional[str] = Field(default=None, max_length=1024)
+    secret_kind: Optional[str] = None
+    secret_ref: Optional[str] = None
+    profile_id: Optional[str] = None
 
 
-class ModelListResponse(BaseModel):
-    """``POST /api/models/fetch`` 响应：provider 返回的模型名列表。"""
+class ModelProfileListModelsResponse(BaseModel):
+    """``POST /api/model-profiles/models`` 响应：provider 返回的模型名列表。"""
 
     models: list[str]
 

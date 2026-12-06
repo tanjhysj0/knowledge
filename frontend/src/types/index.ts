@@ -60,43 +60,51 @@ export interface LLMStatus {
   reason: string;
 }
 
-// ----------------- 模型列表（#68 / #69） -----------------
+// ----------------- 模型配置 Model Profile（对齐 ../Euler） -----------------
 
-export interface LLMModel {
-  id: number;
-  provider_type: 'openai' | 'anthropic';
+export type ModelSecretKind = 'keychain' | 'environment';
+
+export interface ModelProfile {
+  id: string;
+  name: string;
   base_url: string;
-  model_name: string;
-  api_key_masked: string;
+  models: string[];
+  secret_kind: ModelSecretKind;
+  secret_ref: string;
   is_default: boolean;
   created_at: string;
   updated_at: string;
 }
 
-export interface LLMModelCreate {
-  provider_type: 'openai' | 'anthropic';
+export interface ModelProfileCreate {
+  name: string;
   base_url: string;
-  model_name: string;
+  models: string[];
+  secret_kind: ModelSecretKind;
+  secret_ref: string;
   api_key: string;
   is_default: boolean;
 }
 
-export interface LLMModelUpdate {
-  provider_type?: 'openai' | 'anthropic';
+export interface ModelProfileUpdate {
+  name?: string;
   base_url?: string;
-  model_name?: string;
+  models?: string[];
+  secret_ref?: string;
   // 留空 = 保持原值（与后端语义一致）
   api_key?: string;
 }
 
-// #69：后端代理拉取 provider 模型列表的请求/响应。
-export interface ModelListFetchRequest {
-  provider_type: 'openai' | 'anthropic';
+// 对齐 ../Euler：代理拉取 {base_url}/models 模型列表。
+export interface ModelProfileListModelsRequest {
   base_url: string;
-  api_key: string;
+  api_key?: string;
+  secret_kind?: ModelSecretKind;
+  secret_ref?: string;
+  profile_id?: string;
 }
 
-export interface ModelListResponse {
+export interface ModelProfileListModelsResponse {
   models: string[];
 }
 

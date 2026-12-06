@@ -35,6 +35,12 @@ class Settings(BaseSettings):
     cover_dir: str = "./uploads/covers"
     cover_max_size: int = 5 * 1024 * 1024  # 5MB
 
+    # 模型配置（model_profiles）的 API Key 加密密钥。
+    # Web 端无法使用系统钥匙串，故把密钥加密后存库（见 services/secret_store.py）。
+    # 任意非空字符串均可（内部会规范化为 Fernet 密钥）；生产环境务必通过
+    # 环境变量 MODEL_SECRET_KEY 显式设置，未设置时使用下方开发默认值并告警。
+    model_secret_key: str = "docqa-dev-model-secret-key"
+
     # Document Processing
     chunk_size: int = 500
     chunk_overlap: int = 50

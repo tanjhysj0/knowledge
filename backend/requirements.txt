@@ -5,6 +5,8 @@ pydantic==2.7.4
 pydantic-settings==2.2.1
 sqlalchemy==2.0.31
 asyncpg==0.29.0
+# 模型配置（model_profiles）的 API Key 加密存库：Fernet 对称加密。
+cryptography>=42.0.0
 # #71：dense 向量存储迁至 PostgreSQL/pgvector（取代 Milvus）。
 # psycopg2-binary 提供 VectorStoreService 的同步连接；pgvector 提供
 # SQLAlchemy ``Vector`` 类型与余弦算子绑定。

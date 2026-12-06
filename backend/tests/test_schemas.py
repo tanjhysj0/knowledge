@@ -13,9 +13,9 @@ from app.models.schemas import (
     ChatResponse,
     PaginationParams,
     PaginatedDocumentsResponse,
-    LLMModelCreate,
-    LLMModelResponse,
-    LLMModelUpdate,
+    ModelProfileCreate,
+    ModelProfileResponse,
+    ModelProfileUpdate,
 )
 
 
@@ -277,51 +277,53 @@ class TestPaginationSchemas:
         assert resp.total_pages == 4
 
 
-class TestLLMModelSchemas:
-    """#68：模型列表 schema。"""
+class TestModelProfileSchemas:
+    """模型配置（对齐 ../Euler）schema。"""
 
-    def test_llm_model_create_defaults(self):
-        payload = LLMModelCreate(provider_type="openai")
+    def test_create_defaults(self):
+        payload = ModelProfileCreate()
         assert payload.base_url == ""
-        assert payload.model_name == ""
+        assert payload.models == []
         assert payload.api_key == ""
+        assert payload.secret_kind == "keychain"
         assert payload.is_default is False
 
-    def test_llm_model_create_rejects_unknown_provider(self):
+    def test_create_rejects_unknown_secret_kind(self):
         with pytest.raises(ValidationError):
-            LLMModelCreate(provider_type="azure")
+            ModelProfileCreate(secret_kind="vault")
 
-    def test_llm_model_create_rejects_oversized_fields(self):
-        """超长字段在 API 层拒绝（422），而不是打到 DB 列长限制（500）。"""
+    def test_create_rejects_oversized_fields(self):
+        """超长字段在 API 层拒绝（422），而不是打到 DB 列长限制。"""
         with pytest.raises(ValidationError):
-            LLMModelCreate(provider_type="openai", base_url="x" * 513)
+            ModelProfileCreate(base_url="x" * 513)
         with pytest.raises(ValidationError):
-            LLMModelCreate(provider_type="openai", model_name="x" * 256)
+            ModelProfileCreate(name="x" * 256)
         with pytest.raises(ValidationError):
-            LLMModelCreate(provider_type="openai", api_key="x" * 513)
+            ModelProfileCreate(api_key="x" * 1025)
 
-    def test_llm_model_update_all_optional(self):
-        payload = LLMModelUpdate()
-        assert payload.provider_type is None
+    def test_update_all_optional(self):
+        payload = ModelProfileUpdate()
+        assert payload.name is None
         assert payload.api_key is None
 
-    def test_llm_model_update_blank_api_key_allowed(self):
+    def test_update_blank_api_key_allowed(self):
         """api_key 空串合法（语义=保持原值，由服务层解释）。"""
-        payload = LLMModelUpdate(api_key="")
+        payload = ModelProfileUpdate(api_key="")
         assert payload.api_key == ""
 
-    def test_llm_model_response_roundtrip(self):
+    def test_response_has_no_api_key(self):
         now = datetime(2026, 8, 1)
-        response = LLMModelResponse(
-            id=1,
-            provider_type="openai",
-            base_url="https://openai.example",
-            model_name="gpt-test",
-            api_key_masked="sk-o...1234",
+        response = ModelProfileResponse(
+            id="abc-123",
+            name="默认",
+            base_url="https://openai.example/v1",
+            models=["gpt-4o"],
+            secret_kind="keychain",
+            secret_ref="profile/abc-123",
             is_default=True,
             created_at=now,
             updated_at=now,
         )
-        assert response.id == 1
-        assert response.is_default is True
-        assert response.api_key_masked == "sk-o...1234"
+        assert response.id == "abc-123"
+        assert response.models == ["gpt-4o"]
+        assert not hasattr(response, "api_key")

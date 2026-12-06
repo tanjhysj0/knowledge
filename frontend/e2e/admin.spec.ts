@@ -324,10 +324,9 @@ cleanupTest.describe('Admin Page（管理端独立路由）- E2E (#54)', () => {
     await expect(page).toHaveURL(/\/admin\/settings$/);
     await expect(menuItem(page, 'LLM 设置')).toHaveClass(/active/);
     await expect(menuItem(page, '小说管理')).not.toHaveClass(/active/);
-    // #69：设置页已改为模型列表页（表格 + 新增表单）。
-    await expect(page.locator('h1')).toContainText('模型管理', { timeout: 5_000 });
+    // 设置页：模型配置列表（表格 + 新建按钮，对齐 Euler ModelProfiles UI）。
+    await expect(page.locator('h2')).toContainText('模型设置', { timeout: 5_000 });
     await expect(page.locator('table')).toBeVisible();
-    await expect(page.locator('button:has-text("拉取模型列表")')).toBeVisible();
-    await expect(page.locator('button:has-text("新增")')).toBeVisible();
+    await expect(page.locator('[data-testid="new-profile-button"]')).toBeVisible();
   });
 });

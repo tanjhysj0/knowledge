@@ -10,11 +10,11 @@ import type {
   LLMStatus,
   PaginatedDocumentsResponse,
   UploadProgress,
-  LLMModel,
-  LLMModelCreate,
-  LLMModelUpdate,
-  ModelListFetchRequest,
-  ModelListResponse,
+  ModelProfile,
+  ModelProfileCreate,
+  ModelProfileUpdate,
+  ModelProfileListModelsRequest,
+  ModelProfileListModelsResponse,
 } from '../types';
 
 const api = axios.create({
@@ -182,35 +182,40 @@ export const conversationApi = {
   },
 };
 
-// #68/#69：模型列表 CRUD + 模型列表拉取代理。
-export const modelsApi = {
-  list: async (): Promise<LLMModel[]> => {
-    const response = await api.get<LLMModel[]>('/models');
+// 模型配置 Model Profile（对齐 ../Euler）：CRUD + 远程模型列表拉取。
+export const modelProfilesApi = {
+  list: async (): Promise<ModelProfile[]> => {
+    const response = await api.get<ModelProfile[]>('/model-profiles');
     return response.data;
   },
 
-  create: async (payload: LLMModelCreate): Promise<LLMModel> => {
-    const response = await api.post<LLMModel>('/models', payload);
+  create: async (payload: ModelProfileCreate): Promise<ModelProfile> => {
+    const response = await api.post<ModelProfile>('/model-profiles', payload);
     return response.data;
   },
 
-  update: async (id: number, payload: LLMModelUpdate): Promise<LLMModel> => {
-    const response = await api.put<LLMModel>(`/models/${id}`, payload);
+  update: async (id: string, payload: ModelProfileUpdate): Promise<ModelProfile> => {
+    const response = await api.put<ModelProfile>(`/model-profiles/${id}`, payload);
     return response.data;
   },
 
-  remove: async (id: number): Promise<void> => {
-    await api.delete(`/models/${id}`);
+  remove: async (id: string): Promise<void> => {
+    await api.delete(`/model-profiles/${id}`);
   },
 
-  setDefault: async (id: number): Promise<LLMModel> => {
-    const response = await api.put<LLMModel>(`/models/${id}/default`);
+  setDefault: async (id: string): Promise<ModelProfile> => {
+    const response = await api.put<ModelProfile>(`/model-profiles/${id}/default`);
     return response.data;
   },
 
-  // #69：给定接口类型 + base_url + api_key，后端代理拉取模型名列表。
-  fetchList: async (payload: ModelListFetchRequest): Promise<ModelListResponse> => {
-    const response = await api.post<ModelListResponse>('/models/fetch', payload);
+  // 对齐 ../Euler：给定 base_url + api_key（或 profile_id 回退），后端代理拉取模型名列表。
+  listModels: async (
+    payload: ModelProfileListModelsRequest,
+  ): Promise<ModelProfileListModelsResponse> => {
+    const response = await api.post<ModelProfileListModelsResponse>(
+      '/model-profiles/models',
+      payload,
+    );
     return response.data;
   },
 };

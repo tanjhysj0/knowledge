@@ -2,7 +2,7 @@
  * Shared cleanup utilities for E2E tests.
  * Provides fixtures to:
  * - Track documents uploaded during a test/spec and delete them on teardown
- * - Snapshot/restore the llm_models list so provider/key changes don't leak between specs
+ * - Snapshot/restore the model_profiles list so provider/key changes don't leak between specs
  */
 import { test as base, request as apiRequest, expect } from '@playwright/test';
 
@@ -14,11 +14,15 @@ export const BACKEND_BASE = process.env.E2E_BACKEND_URL || 'http://localhost:800
 // LLM_API_KEY（真实调用场景），缺失时回退占位 key——E2E 全程 mock，
 // preflight 仅校验非空，不触发真实调用。
 const E2E_DEFAULT_MODEL = {
-  providerType: 'openai',
+  name: 'E2E 默认 · DeepSeek',
   baseUrl: 'https://api.deepseek.com',
-  modelName: 'deepseek-chat',
+  models: ['deepseek-chat'],
   apiKey: process.env.LLM_API_KEY || 'e2e-test-key',
 };
+
+// preflight 未配置态测试专用：指向一个必然未设置的环境变量，使运行时
+// resolve_secret 失败 → api_key 为空 → preflight 拒绝（对齐原「清空 key」语义）。
+const E2E_UNCONFIGURED_SECRET_REF = 'E2E_UNCONFIGURED_LLM_KEY';
 
 interface DocumentSummary {
   id: number;
@@ -50,80 +54,98 @@ async function deleteDocument(id: number): Promise<void> {
   }
 }
 
-// #69：模型列表快照（列表 API 只回传脱敏 key，真实 api_key 不可恢复，
-// 恢复时用空串占位，避免把测试 key 泄漏进快照）。
+// 模型配置快照：列表 API 不回传密钥，恢复时统一用 E2E 默认 key 重建为
+// keychain 配置（真实密钥不可恢复；environment 配置也降级为 keychain）。
 interface ModelSummary {
-  id: number;
-  provider_type: string;
+  id: string;
+  name: string;
   base_url: string;
-  model_name: string;
+  models: string[];
   is_default: boolean;
-  api_key_masked: string;
-}
-
-/** 默认模型 key 是否为空（列表 API 回传脱敏 key，空串 = 未配置）。 */
-function defaultModelLacksKey(models: ModelSummary[]): boolean {
-  const def = models.find((m) => m.is_default) ?? models[0];
-  return !def || !def.api_key_masked;
+  secret_kind: string;
 }
 
 /**
- * 确保默认模型 api_key 非空：无默认模型则创建（DeepSeek 默认模型），
- * key 为空则 PUT 补 key。幂等；后端不可达时静默跳过。
+ * 确保存在一个带非空密钥、运行时已配置的默认配置。
+ *
+ * 列表响应不含密钥状态，无法像旧版那样靠 ``api_key_masked`` 判空；改由运行时
+ * 状态 ``/api/llm/status`` 的 ``configured`` 标志判断。未配置时（如
+ * ``clearDefaultApiKey`` 刚清空、或 DB 全新）清空残留并重建带 key 的默认。
+ * 幂等；后端不可达时静默跳过。
  */
 export async function ensureDefaultModelKey(): Promise<void> {
   const llm = E2E_DEFAULT_MODEL;
   const ctx = await apiRequest.newContext({ baseURL: BACKEND_BASE });
   try {
-    const res = await ctx.get('/api/models');
-    if (!res.ok()) return;
-    const models: ModelSummary[] = await res.json();
-    if (models.length === 0) {
-      await ctx
-        .post('/api/models', {
-          data: {
-            provider_type: llm.providerType,
-            base_url: llm.baseUrl,
-            model_name: llm.modelName,
-            api_key: llm.apiKey,
-            is_default: true,
-          },
-        })
-        .catch(() => {});
-      return;
+    const statusRes = await ctx.get('/api/llm/status').catch(() => null);
+    let configured = true;
+    if (statusRes && statusRes.ok()) {
+      const status = (await statusRes.json().catch(() => ({}))) as {
+        configured?: boolean;
+      };
+      configured = !!status.configured;
     }
-    if (defaultModelLacksKey(models)) {
-      const def = models.find((m) => m.is_default) ?? models[0];
-      await ctx
-        .put(`/api/models/${def.id}`, { data: { api_key: llm.apiKey } })
-        .catch(() => {});
+    if (configured) return;
+
+    // 未配置：清空残留（含指向未设置环境变量的默认配置），非默认先删。
+    const listRes = await ctx.get('/api/model-profiles');
+    if (listRes.ok()) {
+      const current: ModelSummary[] = await listRes.json();
+      const nonDefaultFirst = [
+        ...current.filter((m) => !m.is_default),
+        ...current.filter((m) => m.is_default),
+      ];
+      for (const profile of nonDefaultFirst) {
+        await ctx.delete(`/api/model-profiles/${profile.id}`).catch(() => {});
+      }
     }
+    await ctx
+      .post('/api/model-profiles', {
+        data: {
+          name: llm.name,
+          base_url: llm.baseUrl,
+          models: llm.models,
+          secret_kind: 'keychain',
+          secret_ref: '',
+          api_key: llm.apiKey,
+          is_default: true,
+        },
+      })
+      .catch(() => {});
   } finally {
     await ctx.dispose();
   }
 }
 
 /**
- * 清空默认模型 api_key（错误路径测试专用）：PUT 留空 = 保持原值，
- * 故删除后以空串重建。仅在 preflight-unconfigured.spec（前置 project）
- * 中调用，主套件并行期间任何测试不得清 key。
+ * 制造「默认配置未配置」态（错误路径测试专用）：清空全部配置后，以
+ * environment 接入方式指向一个必然未设置的环境变量重建默认配置，使运行时
+ * resolve_secret 失败 → api_key 为空 → preflight 拒绝。仅在
+ * preflight-unconfigured.spec（前置 project）中调用，主套件并行期间不得调用。
  */
 export async function clearDefaultApiKey(): Promise<void> {
+  const llm = E2E_DEFAULT_MODEL;
   const ctx = await apiRequest.newContext({ baseURL: BACKEND_BASE });
   try {
-    const res = await ctx.get('/api/models');
-    if (!res.ok()) return;
-    const models: ModelSummary[] = await res.json();
-    const def = models.find((m) => m.is_default) ?? models[0];
-    if (!def) return;
-    await ctx.delete(`/api/models/${def.id}`).catch(() => {});
+    const res = await ctx.get('/api/model-profiles');
+    if (res.ok()) {
+      const current: ModelSummary[] = await res.json();
+      const nonDefaultFirst = [
+        ...current.filter((m) => !m.is_default),
+        ...current.filter((m) => m.is_default),
+      ];
+      for (const profile of nonDefaultFirst) {
+        await ctx.delete(`/api/model-profiles/${profile.id}`).catch(() => {});
+      }
+    }
     await ctx
-      .post('/api/models', {
+      .post('/api/model-profiles', {
         data: {
-          provider_type: def.provider_type,
-          base_url: def.base_url,
-          model_name: def.model_name,
-          api_key: '',
+          name: llm.name,
+          base_url: llm.baseUrl,
+          models: llm.models,
+          secret_kind: 'environment',
+          secret_ref: E2E_UNCONFIGURED_SECRET_REF,
           is_default: true,
         },
       })
@@ -136,14 +158,16 @@ export async function clearDefaultApiKey(): Promise<void> {
 async function getModelsSnapshot(): Promise<ModelSummary[]> {
   const ctx = await apiRequest.newContext({ baseURL: BACKEND_BASE });
   try {
-    const res = await ctx.get('/api/models');
+    const res = await ctx.get('/api/model-profiles');
     expect(res.ok()).toBeTruthy();
     const body = await res.json();
     return (body || []).map((m: ModelSummary) => ({
-      provider_type: m.provider_type,
+      id: m.id,
+      name: m.name,
       base_url: m.base_url,
-      model_name: m.model_name,
+      models: m.models,
       is_default: m.is_default,
+      secret_kind: m.secret_kind,
     }));
   } finally {
     await ctx.dispose();
@@ -151,35 +175,42 @@ async function getModelsSnapshot(): Promise<ModelSummary[]> {
 }
 
 async function restoreModels(snapshot: ModelSummary[]): Promise<void> {
-  // 重建快照用的 key：优先 DeepSeek 默认模型 key（DB 里不留 dummy 假数据）；
-  // 环境变量缺失时回退占位 key（无法恢复真实 key，且必须保持非空——
-  // preflight 无条件检查配置，空 key 会打挂并行聊天测试）。
+  // 重建用 key：优先 DeepSeek 默认 key（环境变量缺失时回退占位 key）。
+  // 列表响应不含真实密钥，恢复时统一以 keychain + 该 key 重建，保持非空——
+  // preflight 无条件检查配置，空 key 会打挂并行聊天测试。
   const restoreKey = E2E_DEFAULT_MODEL.apiKey;
   const ctx = await apiRequest.newContext({ baseURL: BACKEND_BASE });
   try {
     // 先清空当前列表（删除全部，包括测试新增的记录）。
-    // 默认模型在列表中仍有其它记录时不可删（400），故先删非默认、最后删默认。
-    const listRes = await ctx.get('/api/models');
+    // 默认配置在列表仍有其它记录时不可删（400），故先删非默认、最后删默认。
+    const listRes = await ctx.get('/api/model-profiles');
     if (listRes.ok()) {
-      const current = await listRes.json();
+      const current: ModelSummary[] = await listRes.json();
       const nonDefaultFirst = [
-        ...current.filter((m: ModelSummary) => !m.is_default),
-        ...current.filter((m: ModelSummary) => m.is_default),
+        ...current.filter((m) => !m.is_default),
+        ...current.filter((m) => m.is_default),
       ];
-      for (const model of nonDefaultFirst) {
-        await ctx.delete(`/api/models/${model.id}`).catch(() => {});
+      for (const profile of nonDefaultFirst) {
+        await ctx.delete(`/api/model-profiles/${profile.id}`).catch(() => {});
       }
     }
-    // 再按快照重建（api_key 用 DeepSeek 默认 key；不能恢复脱敏 key）。
-    for (const model of snapshot) {
+    // 再按快照重建：先建非默认（is_default=false），最后建默认，
+    // 确保默认标志与快照一致（空列表首条会被后端强制设默认，靠顺序修正）。
+    const ordered = [
+      ...snapshot.filter((m) => !m.is_default),
+      ...snapshot.filter((m) => m.is_default),
+    ];
+    for (const profile of ordered) {
       await ctx
-        .post('/api/models', {
+        .post('/api/model-profiles', {
           data: {
-            provider_type: model.provider_type,
-            base_url: model.base_url,
-            model_name: model.model_name,
+            name: profile.name,
+            base_url: profile.base_url,
+            models: profile.models,
+            secret_kind: 'keychain',
+            secret_ref: '',
             api_key: restoreKey,
-            is_default: model.is_default,
+            is_default: profile.is_default,
           },
         })
         .catch(() => {});

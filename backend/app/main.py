@@ -10,7 +10,7 @@ from app.services.documents import (
     process_document_index,
     recover_stale_processing_documents,
 )
-from app.services import models as models_service
+from app.services import model_profile as profile_service
 from app.services.runtime_config import reset_runtime_model
 
 settings = get_settings()
@@ -59,13 +59,12 @@ async def _recover_indexing() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
-    # #70：``llm_models`` 是 LLM 配置唯一事实源（旧 settings 单行表与
-    # 迁移逻辑已删除）；启动时把默认模型行加载进运行时单例供 provider
-    # 构造与 preflight 读取。加载失败不回退到环境变量，显式置为未配置。
+    # ``model_profiles`` 是 LLM 配置唯一事实源；启动时把默认配置加载进
+    # 运行时单例供 provider 构造与 preflight 读取。加载失败显式置为未配置。
     try:
         session_maker = get_session_maker()
         async with session_maker() as db:
-            await models_service.sync_runtime_model_from_db(db)
+            await profile_service.sync_runtime_from_db(db)
     except Exception as exc:
         reset_runtime_model()
         logger.warning("LLM settings load failed, running unconfigured: %s", exc)
