@@ -109,6 +109,38 @@ class TestRunQueries:
         assert retriever.calls == [("hello", [1, 2], 5)]
 
     @pytest.mark.asyncio
+    async def test_query_scope_narrows_retrieval_range(self):
+        """query 自带 scope 时只在那批文档内检索（多书数据集按书限定）。"""
+        retriever = FakeRetriever("dense", {"hello": [_hit(2, 0.9)]})
+        pipeline = _pipeline(retriever)
+        dataset = EvalDataset(
+            name="multi",
+            corpus=[
+                CorpusDoc(id="b1-p1", text="a"),
+                CorpusDoc(id="b2-p1", text="b"),
+            ],
+            queries=[
+                EvalQuery(
+                    id="q1",
+                    text="hello",
+                    relevant={"b2-p1": 1},
+                    scope=["b2-p1"],
+                )
+            ],
+        )
+
+        result = await run_queries(
+            dataset=dataset,
+            pipeline=pipeline,
+            document_to_external={1: "b1-p1", 2: "b2-p1"},
+            document_ids=[1, 2],
+            k=5,
+        )
+
+        assert retriever.calls == [("hello", [2], 5)]
+        assert result.records["q1"].success is True
+
+    @pytest.mark.asyncio
     async def test_dedupes_and_truncates(self):
         retriever = FakeRetriever(
             "dense",

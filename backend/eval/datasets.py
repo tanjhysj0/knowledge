@@ -26,12 +26,18 @@ class CorpusDoc:
 
 @dataclass(frozen=True)
 class EvalQuery:
-    """评测 query 及其相关文档标注。"""
+    """评测 query 及其相关文档标注。
+
+    ``scope`` 为可选的检索范围（corpus 外部 id 列表）：非空时该 query 只在
+    这些文档内检索。用于「一个数据集装多本书，每题只在自己那本书里找证据」
+    的场景（如 DetectiveQA），避免跨书干扰。
+    """
 
     id: str
     text: str
     relevant: Dict[str, int] = field(default_factory=dict)
     reference_answer: Optional[str] = None
+    scope: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -90,6 +96,11 @@ class EvalDataset:
         for query in self.queries:
             if not query.text.strip():
                 raise ValueError(f"query {query.id!r} 的文本为空")
+            for doc_id in query.scope:
+                if doc_id not in corpus_id_set:
+                    raise ValueError(
+                        f"scope 引用了不存在的文档: {doc_id}（query={query.id}）"
+                    )
             for doc_id, score in query.relevant.items():
                 if doc_id not in corpus_id_set:
                     raise ValueError(
@@ -261,6 +272,16 @@ def load_beir_dataset(
     return dataset
 
 
+def _read_scope(row: Dict[str, Any], query_id: str) -> List[str]:
+    """读取可选的 ``scope_ids``：该 query 的检索范围（corpus 外部 id）。"""
+    raw = row.get("scope_ids")
+    if raw is None or raw == []:
+        return []
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(f"scope_ids 必须是数组: query={query_id}")
+    return [str(doc_id) for doc_id in raw]
+
+
 def load_golden_dataset(path: Path, name: Optional[str] = None) -> EvalDataset:
     """加载自建小说 golden set（单个 JSON 文件）。
 
@@ -273,6 +294,9 @@ def load_golden_dataset(path: Path, name: Optional[str] = None) -> EvalDataset:
             {"id": "q1", "text": "...", "relevant_ids": ["n1"]}
           ]
         }
+
+    query 可选 ``scope_ids``：非空时该 query 只在这些文档内检索（多书数据集
+    按书限定范围），缺省表示使用整次评测的检索范围。
     """
     target = Path(path)
     if not target.is_file():
@@ -320,6 +344,7 @@ def load_golden_dataset(path: Path, name: Optional[str] = None) -> EvalDataset:
                     if row.get("reference_answer")
                     else None
                 ),
+                scope=_read_scope(row, query_id),
             )
         )
 

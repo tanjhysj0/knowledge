@@ -541,6 +541,7 @@ async def _run_rag(args: argparse.Namespace) -> None:
             top_k=args.top_k,
             timeout_sec=args.query_timeout_sec,
             warmup=args.warmup,
+            external_to_document=ingest.external_to_document,
         )
     finally:
         judge.close()

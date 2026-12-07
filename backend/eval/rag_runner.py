@@ -2,7 +2,7 @@
 import asyncio
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from eval.datasets import EvalDataset, EvalQuery
 from eval.timing import (
@@ -234,6 +234,24 @@ async def run_rag_query(
     )
 
 
+def _query_document_ids(
+    query: EvalQuery,
+    document_ids: Sequence[int],
+    external_to_document: Optional[Mapping[str, int]],
+) -> List[int]:
+    """query 自带 scope 时收窄到该书文档；缺省沿用整次评测的检索范围。"""
+    if not query.scope or external_to_document is None:
+        return list(document_ids)
+    resolved = [
+        external_to_document[external]
+        for external in query.scope
+        if external in external_to_document
+    ]
+    if not resolved:
+        raise ValueError(f"query {query.id} 的 scope 没有对应的已入库文档")
+    return resolved
+
+
 async def evaluate_rag_dataset(
     dataset: EvalDataset,
     *,
@@ -243,6 +261,7 @@ async def evaluate_rag_dataset(
     top_k: int,
     timeout_sec: float,
     warmup: int = 1,
+    external_to_document: Optional[Mapping[str, int]] = None,
 ) -> RagRunResult:
     """串行执行预热与正式请求；只有成功请求进入 LLM 评审。"""
     if warmup < 0:
@@ -253,7 +272,7 @@ async def evaluate_rag_dataset(
         record = await run_rag_query(
             service_factory(),
             query,
-            document_ids=document_ids,
+            document_ids=_query_document_ids(query, document_ids, external_to_document),
             top_k=top_k,
             timeout_sec=timeout_sec,
         )
@@ -265,7 +284,7 @@ async def evaluate_rag_dataset(
         record = await run_rag_query(
             service_factory(),
             query,
-            document_ids=document_ids,
+            document_ids=_query_document_ids(query, document_ids, external_to_document),
             top_k=top_k,
             timeout_sec=timeout_sec,
         )

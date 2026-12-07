@@ -171,6 +171,57 @@ class TestLoadGolden:
         with pytest.raises(ValueError, match="missing"):
             load_golden_dataset(path)
 
+    def test_reads_per_query_scope_ids(self, tmp_path):
+        path = tmp_path / "golden.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "corpus": [
+                        {"id": "b1-p1", "text": "a"},
+                        {"id": "b2-p1", "text": "b"},
+                    ],
+                    "queries": [
+                        {
+                            "id": "q1",
+                            "text": "谁进贾府？",
+                            "relevant_ids": ["b2-p1"],
+                            "scope_ids": ["b2-p1"],
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        dataset = load_golden_dataset(path)
+
+        assert dataset.queries[0].scope == ["b2-p1"]
+        assert dataset.queries[0].relevant == {"b2-p1": 1}
+
+    def test_rejects_unknown_scope_id(self, tmp_path):
+        path = tmp_path / "golden.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "corpus": [{"id": "n1", "text": "a"}],
+                    "queries": [
+                        {
+                            "id": "q1",
+                            "text": "q",
+                            "relevant_ids": ["n1"],
+                            "scope_ids": ["missing"],
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ValueError, match="missing"):
+            load_golden_dataset(path)
+
 
 class TestWriteAndDispatch:
     def test_write_beir_roundtrip(self, tmp_path):

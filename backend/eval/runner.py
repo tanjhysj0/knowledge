@@ -188,20 +188,39 @@ async def run_queries(
         raise ValueError("warmup 不能为负数")
 
     scope = list(document_ids) if document_ids else []
+    # 外部 id → 内部 document_id：query 自带 scope 时按书收窄检索范围。
+    external_to_document = {
+        external: internal for internal, external in document_to_external.items()
+    }
     result = RunQueriesResult()
+
+    def query_scope(query) -> List[int]:
+        if not query.scope:
+            return scope
+        resolved = [
+            external_to_document[external]
+            for external in query.scope
+            if external in external_to_document
+        ]
+        if not resolved:
+            raise ValueError(f"query {query.id} 的 scope 没有对应的已入库文档")
+        return resolved
 
     async def execute(query) -> Tuple[List[Tuple[str, float]], QueryRunRecord, int]:
         started = time.perf_counter()
         operation = None
         try:
+            query_document_ids = query_scope(query)
             if timeout_sec is not None:
                 # shield 保留底层任务；超时后先排空执行器线程，再启动下一条。
-                operation = asyncio.create_task(pipeline.retrieve(query.text, scope))
+                operation = asyncio.create_task(
+                    pipeline.retrieve(query.text, query_document_ids)
+                )
                 pack = await asyncio.wait_for(
                     asyncio.shield(operation), timeout=timeout_sec
                 )
             else:
-                pack = await pipeline.retrieve(query.text, scope)
+                pack = await pipeline.retrieve(query.text, query_document_ids)
         except asyncio.TimeoutError:
             if operation is not None:
                 await asyncio.gather(operation, return_exceptions=True)
