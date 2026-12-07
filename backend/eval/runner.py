@@ -169,7 +169,7 @@ def build_eval_retrievers(
     return {name: available[name] for name in names}
 
 
-async def run_queries(
+async def run_queries(  # noqa: C901, PLR0913  串行检索含预热/超时/降级分支，参数为编排所需
     dataset: EvalDataset,
     pipeline: HybridRetrievalPipeline,
     document_to_external: Mapping[int, str],
@@ -279,7 +279,7 @@ async def run_queries(
     return result
 
 
-async def evaluate_dataset(
+async def evaluate_dataset(  # noqa: PLR0913  多策略组合评测编排参数较多
     dataset: EvalDataset,
     document_to_external: Mapping[int, str],
     document_ids: Optional[Sequence[int]],

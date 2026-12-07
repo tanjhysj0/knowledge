@@ -1,22 +1,31 @@
-import json
+"""数据库引擎、会话工厂与启动期建表 / 迁移。"""
+
 import uuid
 
-from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from sqlalchemy.orm import DeclarativeBase
+
 from app.core.config import get_settings
 
 settings = get_settings()
 
 
 class Base(DeclarativeBase):
-    pass
+    """所有 ORM 模型的声明基类。"""
 
 
 _engine = None
 _async_session_maker = None
 
 
-def get_engine():
+def get_engine() -> AsyncEngine:
+    """返回懒加载的全局异步数据库引擎。"""
     global _engine
     if _engine is None:
         _engine = create_async_engine(
@@ -32,7 +41,8 @@ def get_engine():
     return _engine
 
 
-def get_session_maker():
+def get_session_maker() -> async_sessionmaker[AsyncSession]:
+    """返回懒加载的全局异步会话工厂。"""
     global _async_session_maker
     if _async_session_maker is None:
         _async_session_maker = async_sessionmaker(
@@ -44,18 +54,30 @@ def get_session_maker():
 
 
 async def get_db() -> AsyncSession:
+    """FastAPI 依赖：产出一个异步会话并在请求结束时关闭。"""
     session_maker = get_session_maker()
     async with session_maker() as session:
         yield session
 
 
-async def init_db():
+async def init_db() -> None:
+    """启动期建表：create_all + 内联列迁移 + 旧表数据迁移。"""
     try:
         engine = get_engine()
         # #66：混合检索辅助索引表随 create_all 建表（import 即注册到 metadata）。
         # 文档/会话/消息模型也需显式导入：评测 CLI 等不经过 API 路由的入口
         # 直接调用 init_db 时，否则 Base.metadata 缺少 documents 等表。
         from app.models.document import ChatMessage, Conversation, Document  # noqa: F401
+
+        # 词嵌入配置独立建表，仅供后台管理，不影响现有向量运行时。
+        from app.models.embedding_profile import EmbeddingProfile  # noqa: F401
+
+        # #80：GraphRAG 图谱表（实体表 + 三元组关系表）随 create_all 建表。
+        from app.models.graph import GraphEntity, GraphRelation  # noqa: F401
+
+        # 模型配置表（model_profiles）与密钥表（model_profile_secrets）。
+        from app.models.model_profile import ModelProfile  # noqa: F401
+        from app.models.model_secret import ModelProfileSecret  # noqa: F401
         from app.models.retrieval_index import (  # noqa: F401
             Bm25Chunk,
             ChapterAnchor,
@@ -64,13 +86,6 @@ async def init_db():
             EventAnchor,
             VectorChunk,
         )
-        # #80：GraphRAG 图谱表（实体表 + 三元组关系表）随 create_all 建表。
-        from app.models.graph import GraphEntity, GraphRelation  # noqa: F401
-        # 模型配置表（model_profiles）与密钥表（model_profile_secrets）。
-        from app.models.model_profile import ModelProfile  # noqa: F401
-        from app.models.model_secret import ModelProfileSecret  # noqa: F401
-        # 词嵌入配置独立建表，仅供后台管理，不影响现有向量运行时。
-        from app.models.embedding_profile import EmbeddingProfile  # noqa: F401
 
         async with engine.begin() as conn:
             # #71：dense 向量存储迁至 pgvector——扩展必须先于 create_all：
@@ -200,7 +215,7 @@ async def init_db():
         print(f"Database initialization skipped: {e}")
 
 
-async def _migrate_llm_models(conn) -> None:
+async def _migrate_llm_models(conn: AsyncConnection) -> None:
     """把旧 llm_models 数据迁入 model_profiles + model_profile_secrets。"""
     from app.services.secret_store import encrypt_secret  # 局部导入避免循环
 

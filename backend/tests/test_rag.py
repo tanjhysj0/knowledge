@@ -9,8 +9,6 @@
   vector_store 异常回退 / 空问题短路 / 异步执行不阻塞事件循环
 """
 
-import asyncio
-from typing import List
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -30,7 +28,9 @@ def _make_hit(document_id: int, chunk_index: int, content: str, distance: float)
 class TestSearchChunks:
     """``RAGService._search_chunks`` 同步检索。"""
 
-    def _build_service(self, *, vector_hits: list | None = None, search_raises=None) -> tuple[RAGService, MagicMock, MagicMock]:
+    def _build_service(
+        self, *, vector_hits: list | None = None, search_raises=None
+    ) -> tuple[RAGService, MagicMock, MagicMock]:
         """构造 RAGService，并把 embedding/vector_store 都替换为 mock。"""
         # vector store 替身
         vector_store = MagicMock()
@@ -317,7 +317,7 @@ class TestRAGServiceAnswer:
         fake_llm = MagicMock()
         fake_llm.chat = AsyncMock(return_value="the answer")
 
-        with patch("app.services.rag.get_embedding_provider") as mock_gs, patch.object(
+        with patch("app.services.rag.get_embedding_provider"), patch.object(
             rag, "aretrieve", AsyncMock(return_value=hits)
         ), patch("app.services.rag.get_llm_provider", return_value=fake_llm):
             result = await rag.answer(

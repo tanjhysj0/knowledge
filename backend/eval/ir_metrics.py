@@ -1,5 +1,5 @@
 """使用 ir_measures 计算检索指标，保持项目报告的数据结构不变。"""
-from typing import Dict, Mapping, Sequence, Tuple
+from typing import Mapping, Sequence, Tuple
 
 from eval.metrics import MetricsSummary, aggregate_metrics
 
@@ -24,7 +24,7 @@ def evaluate_ranked(
 
     try:
         import ir_measures
-        from ir_measures import P, RR, Recall, nDCG
+        from ir_measures import RR, P, Recall, nDCG
     except ImportError as exc:
         raise RuntimeError(
             "缺少 ir_measures 依赖，请先执行 make eval-install"

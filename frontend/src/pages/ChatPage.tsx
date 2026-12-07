@@ -18,6 +18,8 @@ function parseFocusedDocId(param: string | null): number | null {
   return Number.isInteger(id) && id > 0 ? id : null;
 }
 
+/** 聊天页：编排会话域、流式发送与 LLM banner 三个 hook，组合侧栏 / 消息列表 / 输入区。 */
+// eslint-disable-next-line max-lines-per-function -- 聚合页面，子组件已按 #59/#61 部分拆分，剩余内联逻辑后续再拆
 export default function ChatPage() {
   // #51：路由聚焦单小说（/chat?doc=<id>）。null = 无参访问，激活会话列表首条。
   const [searchParams] = useSearchParams();

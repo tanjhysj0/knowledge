@@ -21,6 +21,7 @@ interface MessageListProps {
   endRef: RefObject<HTMLDivElement>;
 }
 
+/** 消息列表子组件：空态引导、消息循环、typing 指示器与错误提示。 */
 export default function MessageList({
   messages,
   thinkingOpen,

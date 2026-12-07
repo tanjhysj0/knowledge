@@ -29,7 +29,7 @@ def _client_id_from(request: Request) -> str | None:
 @router.get("", response_model=List[ConversationResponse])
 async def list_conversations(
     request: Request, db: AsyncSession = Depends(get_db)
-):
+) -> list[ConversationResponse]:
     """按 ``updated_at`` 倒序返回会话。
 
     #52：携带 ``X-Client-Id`` 时仅返回该客户端的会话（跨浏览器不可见）；
@@ -46,7 +46,7 @@ async def create_conversation(
     request: Request,
     payload: ConversationCreate,
     db: AsyncSession = Depends(get_db),
-):
+) -> ConversationResponse:
     """创建新会话；``title`` 缺省回落到 ``"新对话"``。
 
     #52：``document_id`` 提供时按 (client_id, document_id) 幂等返回
@@ -67,7 +67,7 @@ async def create_conversation(
 async def delete_conversation(
     conversation_id: int,
     db: AsyncSession = Depends(get_db),
-):
+) -> dict[str, str]:
     """删除会话；其下消息随外键 ``ON DELETE CASCADE`` 一并清理。"""
     try:
         await conversation_service.delete_conversation(
@@ -83,7 +83,7 @@ async def update_conversation(
     conversation_id: int,
     payload: ConversationUpdate,
     db: AsyncSession = Depends(get_db),
-):
+) -> ConversationResponse:
     """更新会话属性（当前仅支持 ``title``，#35 使用）。"""
     try:
         conv = await conversation_service.update_conversation(
@@ -101,7 +101,7 @@ async def update_conversation(
 async def list_conversation_messages(
     conversation_id: int,
     db: AsyncSession = Depends(get_db),
-):
+) -> list[ChatMessageResponse]:
     """返回指定会话的全部消息，按 ``created_at`` 升序。"""
     try:
         items = await conversation_service.list_messages(

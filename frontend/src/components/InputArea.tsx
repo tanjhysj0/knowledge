@@ -16,6 +16,7 @@ interface InputAreaProps {
   blocked?: boolean;
 }
 
+/** 输入区子组件：textarea 自适应高度，Enter 发送 / Shift+Enter 换行。 */
 export default function InputArea({
   input,
   onChange,

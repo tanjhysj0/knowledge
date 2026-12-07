@@ -15,6 +15,7 @@ import asyncio
 
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.core.database import get_session_maker, init_db
 from app.models.document import Document
 from app.services.chunker import TextChunker
@@ -23,7 +24,6 @@ from app.services.retrieval.indexing import (
     build_metadata_indexes,
     document_has_metadata_indexes,
 )
-from app.core.config import get_settings
 
 settings = get_settings()
 

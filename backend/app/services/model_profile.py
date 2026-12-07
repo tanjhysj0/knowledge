@@ -19,9 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.model_profile import ModelProfile
 from app.models.schemas import (
     ModelProfileCreate,
+    ModelProfileListModelsRequest,
     ModelProfileResponse,
     ModelProfileUpdate,
-    ModelProfileListModelsRequest,
 )
 from app.services import secret_store
 from app.services.runtime_config import (
@@ -133,7 +133,7 @@ async def _get_row(db: AsyncSession, profile_id: str) -> ModelProfile | None:
 # ----------------- 写 -----------------
 
 
-async def create_profile(
+async def create_profile(  # noqa: C901  # 校验分支与密钥/DB 事务耦合，拆分易改变异常路径
     db: AsyncSession, payload: ModelProfileCreate
 ) -> ModelProfileResponse:
     """``POST /api/model-profiles``。
@@ -204,7 +204,7 @@ async def create_profile(
     return to_response(row)
 
 
-async def update_profile(
+async def update_profile(  # noqa: C901  # 多字段校验与密钥写入耦合，拆分易改变异常路径
     db: AsyncSession, profile_id: str, payload: ModelProfileUpdate
 ) -> ModelProfileResponse:
     """``PUT /api/model-profiles/{id}``。

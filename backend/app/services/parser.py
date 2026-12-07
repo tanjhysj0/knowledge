@@ -1,7 +1,9 @@
+"""文档解析服务：将 PDF/DOCX/TXT/Markdown 等格式解析为纯文本。"""
+
+import re
+
 import pdfplumber
 from docx import Document
-from typing import Optional
-import re
 
 
 class DocumentParser:

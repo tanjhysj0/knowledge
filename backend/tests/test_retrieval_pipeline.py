@@ -63,8 +63,10 @@ def _agent(pack: EvidencePack):
     return agent
 
 
-def _pipeline(retrievers, planner, reranker, agent, fused_top_n=5, top_k=5,
-              strategies=None):
+def _pipeline(  # noqa: PLR0913, PLR0917  测试工厂辅助函数，参数集中
+    retrievers, planner, reranker, agent, fused_top_n=5, top_k=5,
+    strategies=None,
+):
     return HybridRetrievalPipeline(
         retrievers=retrievers,
         planner=planner,
@@ -399,7 +401,7 @@ class TestActiveRetrieversInjectedIntoPlanner:
 
         prompt = capture.prompts[0]
         line = next(
-            l for l in prompt.splitlines() if l.startswith(AVAILABLE_STRATEGIES_LINE)
+            ln for ln in prompt.splitlines() if ln.startswith(AVAILABLE_STRATEGIES_LINE)
         )
         assert line == AVAILABLE_STRATEGIES_LINE + "dense"
         # planner 建议与并行检索共用同一生效集合（白名单外 entity 从未被调用）

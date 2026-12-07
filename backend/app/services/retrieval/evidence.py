@@ -22,6 +22,7 @@ class EvidencePack:
 
     @property
     def is_empty(self) -> bool:
+        """证据包是否为空（无命中）。"""
         return not self.hits
 
     def to_dict(self) -> Dict[str, Any]:

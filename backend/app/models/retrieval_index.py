@@ -27,6 +27,8 @@ settings = get_settings()
 
 
 class Bm25Chunk(Base):
+    """BM25 分块：每 chunk 的 jieba 分词结果，检索时应用层算 BM25。"""
+
     __tablename__ = "bm25_chunks"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -39,6 +41,8 @@ class Bm25Chunk(Base):
 
 
 class ChapterAnchor(Base):
+    """章节锚点：从原文“第X章”标题解析出的章节边界。"""
+
     __tablename__ = "chapter_anchors"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -52,6 +56,8 @@ class ChapterAnchor(Base):
 
 
 class EntityAnchor(Base):
+    """实体锚点：jieba 词性标注抽取的人物 / 地点 / 专名。"""
+
     __tablename__ = "entity_anchors"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -65,6 +71,8 @@ class EntityAnchor(Base):
 
 
 class EventAnchor(Base):
+    """事件锚点：LLM 抽取的剧情事件（LLM 不可用时该表为空）。"""
+
     __tablename__ = "event_anchors"
 
     id = Column(Integer, primary_key=True, index=True)

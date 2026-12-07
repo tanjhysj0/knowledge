@@ -136,8 +136,9 @@ class TruLensJudge:
             filter_trivial_statements=False,
         )
         if provider is None:
-            from app.services.runtime_config import get_runtime_model
             from trulens.providers.openai import OpenAI
+
+            from app.services.runtime_config import get_runtime_model
 
             runtime = get_runtime_model()
             if not runtime.is_configured():

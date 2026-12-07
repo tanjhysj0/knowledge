@@ -8,7 +8,7 @@ chunk 的 jieba tokens 存入 ``bm25_chunks`` 表，检索时按 ``document_ids`
 import asyncio
 import math
 from collections import Counter
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import jieba
 from sqlalchemy import select
@@ -23,7 +23,7 @@ B = 0.75
 
 
 def tokenize(text: str) -> List[str]:
-    """jieba 精确模式分词；空文本返回空列表。"""
+    """Jieba 精确模式分词；空文本返回空列表。"""
     return [t for t in jieba.lcut(text.strip()) if t.strip()]
 
 
@@ -58,7 +58,10 @@ class BM25Retriever:
     # #79：settings 开关字段名自描述（装配层按类属性过滤，无独立映射表）。
     switch = "retrieval_bm25_enabled"
 
-    def __init__(self, session_factory=None, strict: bool = False):
+    def __init__(
+        self, session_factory: Optional[Any] = None, strict: bool = False
+    ) -> None:
+        """注入 session 工厂与严格模式标记（默认走应用全局工厂）。"""
         # session 工厂可注入（单测用 fake session）；默认走应用全局工厂。
         self._session_factory = session_factory or get_session_maker()
         # 线上默认降级；评测装配会开启严格模式以保留真实失败状态。
@@ -73,6 +76,34 @@ class BM25Retriever:
                 stmt = stmt.where(Bm25Chunk.document_id.in_(document_ids))
             result = await db.execute(stmt)
             return list(result.scalars().all())
+
+    @staticmethod
+    def _build_df(
+        query_tokens: List[str], chunks: List[Bm25Chunk]
+    ) -> Dict[str, int]:
+        """统计每个查询词命中的 chunk 数（document frequency）。"""
+        df: Dict[str, int] = {t: 0 for t in set(query_tokens)}
+        for chunk in chunks:
+            for token in set(chunk.tokens or []):
+                if token in df:
+                    df[token] += 1
+        return df
+
+    @staticmethod
+    def _score_chunks(
+        query_tokens: List[str],
+        chunks: List[Bm25Chunk],
+        df: Dict[str, int],
+        total: int,
+        avg_len: float,
+    ) -> List[Tuple[float, Bm25Chunk]]:
+        """计算候选 chunk 的 BM25 分数，仅保留正分的 (score, chunk) 对。"""
+        scored: List[Tuple[float, Bm25Chunk]] = []
+        for chunk in chunks:
+            score = bm25_score(query_tokens, chunk.tokens or [], df, total, avg_len)
+            if score > 0:
+                scored.append((score, chunk))
+        return scored
 
     async def retrieve(
         self,
@@ -97,23 +128,14 @@ class BM25Retriever:
         if not query_tokens:
             return []
 
-        # df：每个查询词命中的 chunk 数。
-        df: Dict[str, int] = {t: 0 for t in set(query_tokens)}
-        for chunk in chunks:
-            for token in set(chunk.tokens or []):
-                if token in df:
-                    df[token] += 1
+        df = self._build_df(query_tokens, chunks)
 
         total = len(chunks)
         avg_len = (
             sum(len(c.tokens or []) for c in chunks) / total if total else 0.0
         )
 
-        scored = []
-        for chunk in chunks:
-            score = bm25_score(query_tokens, chunk.tokens or [], df, total, avg_len)
-            if score > 0:
-                scored.append((score, chunk))
+        scored = self._score_chunks(query_tokens, chunks, df, total, avg_len)
         scored.sort(key=lambda pair: pair[0], reverse=True)
 
         return [

@@ -1,21 +1,23 @@
 """Unit tests for Pydantic schemas."""
-import pytest
 from datetime import datetime
+
+import pytest
 from pydantic import ValidationError
+
 from app.models.schemas import (
-    DocumentBase,
-    DocumentCreate,
-    DocumentResponse,
     ChatMessageBase,
     ChatMessageCreate,
     ChatMessageResponse,
     ChatRequest,
     ChatResponse,
-    PaginationParams,
-    PaginatedDocumentsResponse,
+    DocumentBase,
+    DocumentCreate,
+    DocumentResponse,
     ModelProfileCreate,
     ModelProfileResponse,
     ModelProfileUpdate,
+    PaginatedDocumentsResponse,
+    PaginationParams,
 )
 
 

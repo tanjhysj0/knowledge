@@ -15,13 +15,12 @@ from app.models.schemas import (
 )
 from app.services import model_profile as svc
 from app.services.model_profile import (
+    ModelListUnavailableError,
     ModelProfileDefaultConflictError,
     ModelProfileInvalidInputError,
     ModelProfileNotFoundError,
-    ModelListUnavailableError,
     normalize_model,
 )
-
 
 # ----------------- 假 DB -----------------
 

@@ -10,7 +10,7 @@
 import json
 import logging
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,7 +39,7 @@ _GRAPH_BATCH_SIZE = 10
 async def extract_graph_triples(
     document_id: int,
     chunks: List[str],
-    llm=None,
+    llm: Optional[Any] = None,
 ) -> List[GraphRelation]:
     """LLM 抽取实体关系三元组；任何失败都抛 :class:`GraphExtractionError`。
 
@@ -67,9 +67,13 @@ async def extract_graph_triples(
         if not batch:
             continue
         payload_text = "\n".join(f"[{i}] {text[:300]}" for i, text in batch)
+        triples_example = (
+            '{"triples": [{"subject": "主语实体", "relation": "关系", '
+            '"object": "宾语实体", "chunk": 片段编号}]}'
+        )
         prompt = f"""{EXTRACT_TRIPLES_MARKER}
 从小说片段中抽取实体关系三元组（如 人物-关系-人物），输出 JSON（不要输出其他内容）：
-{{"triples": [{{"subject": "主语实体", "relation": "关系", "object": "宾语实体", "chunk": 片段编号}}]}}
+{triples_example}
 
 片段：
 {payload_text}"""
@@ -192,7 +196,7 @@ async def build_graph_indexes(
     db: AsyncSession,
     document_id: int,
     chunks: List[str],
-    llm=None,
+    llm: Optional[Any] = None,
 ) -> None:
     """构建图谱索引（幂等：先清后建）。
 
@@ -285,7 +289,7 @@ async def list_triples(
     return list(result.scalars().all())
 
 
-async def create_triple(
+async def create_triple(  # noqa: PLR0913, PLR0917  # 供测试与检索器调用的写入接口，改 keyword-only 会破坏调用约定
     db: AsyncSession,
     document_id: int,
     subject: str,

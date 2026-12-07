@@ -39,6 +39,7 @@ class QueryPlan:
     strategies: List[str] = field(default_factory=lambda: list(ALL_STRATEGIES))
 
     def to_dict(self) -> Dict[str, Any]:
+        """序列化为字典（便于状态透传与日志）。"""
         return {
             "sub_queries": self.sub_queries,
             "entities": self.entities,
@@ -63,9 +64,11 @@ def _fallback_plan(
     return QueryPlan(sub_queries=[question], strategies=strategies)
 
 
-def _as_str_list(items) -> List[str]:
-    """LLM 输出列表 → 非空字符串列表（非法元素类型直接丢弃，保证
-    下游 ``' '.join`` 不会因混合类型报错）。"""
+def _as_str_list(items: Any) -> List[str]:
+    """LLM 输出列表 → 非空字符串列表（非法元素类型直接丢弃，保证下游 join 安全）。
+
+    下游 ``' '.join`` 不会因混合类型报错。
+    """
     if not isinstance(items, list):
         return []
     return [x.strip() for x in items if isinstance(x, str) and x.strip()]
@@ -132,7 +135,8 @@ class QueryPlanner:
         self,
         llm: Optional[LLMProvider] = None,
         retrievers: Optional[Dict[str, Retriever]] = None,
-    ):
+    ) -> None:
+        """注入 LLM 与生效检索器集合（均可选）。"""
         self._llm = llm
         self._retrievers = retrievers
 

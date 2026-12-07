@@ -1,14 +1,16 @@
+"""RAG 检索问答服务：基于混合检索管线与 LLM 生成回答。"""
+
 import asyncio
-from typing import List, Dict, Any, AsyncGenerator, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional
 
 from starlette.requests import Request
 
+from app.core.config import get_settings
 from app.services.embedding import get_embedding_provider
-from app.services.vector_store import VectorStoreService
-from app.services.llm import get_llm_provider
+from app.services.llm import LLMProvider, get_llm_provider
 from app.services.retrieval import Retriever
 from app.services.retrieval.assembly import build_retrievers
-from app.core.config import get_settings
+from app.services.vector_store import VectorStoreService
 
 settings = get_settings()
 
@@ -45,7 +47,8 @@ class RAGService:
         self,
         request: Optional[Request] = None,
         retrievers: Optional[Dict[str, Retriever]] = None,
-    ):
+    ) -> None:
+        """初始化 RAG 服务，按需装配检索器集合。"""
         self._vector_store = VectorStoreService()
         self._request = request
         # #74：检索器集合（key 为各检索器自描述的 strategy 名）构造注入；
@@ -57,7 +60,7 @@ class RAGService:
         # SSE ``evidence`` 事件用；RAGService 每次请求新建，无跨请求污染）。
         self._last_evidence_pack = None
 
-    def _llm(self):
+    def _llm(self) -> LLMProvider:
         """Resolve the current LLM provider on each call so settings changes take effect.
 
         The ``request`` propagated from the API route is forwarded to
@@ -76,14 +79,17 @@ class RAGService:
             for i, chunk in enumerate(context_chunks)
         )
 
-        return f"""Based on the following context, answer the question. If the context doesn't contain relevant information, say so.
-
-Context:
-{context_text}
-
-Question: {question}
-
-Answer:"""
+        return (
+            f"Based on the following context, answer the question. "
+            f"If the context doesn't contain relevant information, say so.\n"
+            f"\n"
+            f"Context:\n"
+            f"{context_text}\n"
+            f"\n"
+            f"Question: {question}\n"
+            f"\n"
+            f"Answer:"
+        )
 
     def _build_external_prompt(self, question: str) -> str:
         return f"""Question: {question}
@@ -179,7 +185,7 @@ Please answer this question based on your general knowledge."""
         top_k: int = 5,
         history: Optional[List[Dict[str, str]]] = None,
         strategies: Optional[List[str]] = None,
-    ):
+    ) -> Any:
         """#66：完整证据管线入口（规划 → 混合检索 → 融合 → 重排 → 证据循环）。
 
         返回 :class:`~app.services.retrieval.evidence.EvidencePack`；同时
@@ -204,12 +210,12 @@ Please answer this question based on your general knowledge."""
         self._last_evidence_pack = pack
         return pack
 
-    def last_evidence_pack(self):
+    def last_evidence_pack(self) -> Optional[Any]:
         """最近一次 :meth:`retrieve_evidence` 的证据包（可能为 ``None``）。"""
         return self._last_evidence_pack
 
     @staticmethod
-    def _hit_to_legacy_dict(hit) -> Dict[str, Any]:
+    def _hit_to_legacy_dict(hit: Any) -> Dict[str, Any]:
         """EvidencePack 命中 → 旧检索结果 dict（``distance`` 沿用相似度语义）。"""
         return {
             "document_id": hit.document_id,

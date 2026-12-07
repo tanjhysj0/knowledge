@@ -47,6 +47,7 @@ function NovelCard({ doc, onOpen }: { doc: Document; onOpen: (id: number) => voi
   );
 }
 
+/** 首页书架：纯展示小说卡片网格，点击卡片跳转聊天页并聚焦该小说。 */
 export default function NovelListPage() {
   const [documents, setDocuments] = useState<Document[]>([]);
   const [error, setError] = useState<string | null>(null);

@@ -179,7 +179,7 @@ class TestQueryPlannerInjectedRetrievers:
         prompt = llm.chat.call_args.kwargs["messages"][0]["content"]
         # 可用策略列表行由注入集合动态生成，未注入策略不出现
         line = next(
-            l for l in prompt.splitlines() if l.startswith(AVAILABLE_STRATEGIES_LINE)
+            ln for ln in prompt.splitlines() if ln.startswith(AVAILABLE_STRATEGIES_LINE)
         )
         assert line == AVAILABLE_STRATEGIES_LINE + "dense, bm25"
         assert "可用策略列表：" + ", ".join(ALL_STRATEGIES) not in prompt

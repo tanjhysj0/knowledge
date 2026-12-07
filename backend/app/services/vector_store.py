@@ -51,7 +51,8 @@ _sync_engine = None
 _sync_engine_lock = threading.Lock()
 
 
-def _get_sync_engine():
+def _get_sync_engine() -> Any:
+    """返回模块级同步引擎单例（懒加载、线程安全）。"""
     global _sync_engine
     if _sync_engine is None:
         with _sync_engine_lock:
@@ -74,7 +75,8 @@ class VectorStoreService:
     数据，应在重跑文档上传脚本后使用）。
     """
 
-    def __init__(self, dim: Optional[int] = None):
+    def __init__(self, dim: Optional[int] = None) -> None:
+        """初始化向量存储服务，确定当前向量维度。"""
         self._engine = None
         self._session_factory = None
         # dim 可在构造时注入（单测/热更新）；默认从 embedding provider 读
@@ -91,7 +93,7 @@ class VectorStoreService:
         return self._dim
 
     @property
-    def engine(self):
+    def engine(self) -> Any:
         """同步 engine（psycopg2 驱动 ``postgresql://`` URL）。
 
         实例级 ``_engine`` 注入（单测）优先；生产环境走模块级单例
@@ -101,7 +103,8 @@ class VectorStoreService:
             return self._engine
         return _get_sync_engine()
 
-    def _session(self):
+    def _session(self) -> Any:
+        """返回一个新的同步数据库会话。"""
         if self._session_factory is None:
             self._session_factory = sessionmaker(bind=self.engine)
         return self._session_factory()

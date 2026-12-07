@@ -14,6 +14,7 @@ function navItemClass(active: boolean): string {
   return `top-nav-item ${active ? 'active' : ''}`;
 }
 
+/** 前台全局布局：顶部导航条（书籍列表 / 会话列表）+ 路由子页面出口。 */
 export default function Layout({ children }: LayoutProps) {
   const { pathname } = useLocation();
 

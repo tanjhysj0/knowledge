@@ -5,12 +5,10 @@
 """
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from app.services import conversations as conv_service
 from app.services.conversations import (
     ConversationNotFoundError,
     create_conversation,

@@ -8,7 +8,9 @@ from app.services.retrieval.fusion import (
 )
 
 
-def _hit(doc_id: int, chunk: int, strategy: str, score: float = 0.8, content: str = "x") -> RetrievalHit:
+def _hit(
+    doc_id: int, chunk: int, strategy: str, score: float = 0.8, content: str = "x"
+) -> RetrievalHit:
     return RetrievalHit(
         document_id=doc_id, chunk_index=chunk, content=content,
         score=score, strategy=strategy,

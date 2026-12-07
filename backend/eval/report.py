@@ -81,8 +81,10 @@ class EvalReport:
             f"- 评测库：{self.db_name}",
             f"- 生成时间：{self.generated_at}",
             "",
-            "| 策略 | Recall@k | Precision@k | MRR@k | nDCG@k | P50(ms) | P95(ms) | P99(ms) | max(ms) | 成功率 | 超时率 | 空结果率 | 冷启动(ms) | 未映射 | 总耗时(s) |",
-            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| 策略 | Recall@k | Precision@k | MRR@k | nDCG@k | P50(ms) | P95(ms) | "
+            "P99(ms) | max(ms) | 成功率 | 超时率 | 空结果率 | 冷启动(ms) | 未映射 | 总耗时(s) |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | "
+            "---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
         for name, run in self.strategies.items():
             metrics = run.summary

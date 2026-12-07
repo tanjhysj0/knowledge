@@ -7,8 +7,9 @@
  */
 import { test, expect } from './helpers/cleanup';
 import { useTemporaryUnconfiguredModel } from './helpers/cleanup';
+import type { Page } from '@playwright/test';
 
-async function createConversation(page: any): Promise<number> {
+async function createConversation(page: Page): Promise<number> {
   const result = await page.evaluate(async () => {
     const res = await fetch('/api/conversations', {
       method: 'POST',
@@ -23,7 +24,10 @@ async function createConversation(page: any): Promise<number> {
   return result.body.id as number;
 }
 
-async function postStreamFromBrowser(page: any, message: string): Promise<{ status: number; body: string }> {
+async function postStreamFromBrowser(
+  page: Page,
+  message: string
+): Promise<{ status: number; body: string }> {
   const convId = await createConversation(page);
   try {
     return await page.evaluate(

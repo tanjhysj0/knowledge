@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
 // 直接对后端 API 做契约断言。/api/v1/chat 与 /api/v1/chat/stream 走真实后端，
 // 后端依靠 X-E2E-Test Header 自动返回 MockLLMProvider，不再额外 mock。
@@ -16,7 +16,7 @@ test.describe('Backend API 契约 - E2E', () => {
   // 从浏览器端发起请求，从而能让后端 MockLLMProvider 命中（X-E2E-Test Header
   // 由 playwright.config 的 extraHTTPHeaders 注入）。
   // #36：ChatRequest.conversation_id 必填；创建临时会话作为隔离载体。
-  async function createConversation(page: any): Promise<number> {
+  async function createConversation(page: Page): Promise<number> {
     const result = await page.evaluate(async () => {
       // 必须发送 Content-Type + 非空 body，否则 FastAPI 会以 422 拒绝
       // （“Field required”，即使 ConversationCreate 所有字段均可选）。
@@ -33,11 +33,15 @@ test.describe('Backend API 契约 - E2E', () => {
     return result.body.id as number;
   }
 
-  async function deleteConversation(page: any, id: number): Promise<void> {
+  async function deleteConversation(page: Page, id: number): Promise<void> {
     await page.request.delete(`/api/conversations/${id}`).catch(() => {});
   }
 
-  async function postChatFromBrowser(page: any, message: string, conversationId?: number): Promise<any> {
+  async function postChatFromBrowser(
+    page: Page,
+    message: string,
+    conversationId?: number
+  ): Promise<{ status: number; body: Record<string, unknown> }> {
     const convId = conversationId ?? (await createConversation(page));
     try {
       return await page.evaluate(
@@ -57,7 +61,7 @@ test.describe('Backend API 契约 - E2E', () => {
   }
 
   async function postStreamFromBrowser(
-    page: any,
+    page: Page,
     message: string,
     headers: Record<string, string> = {},
     conversationId?: number

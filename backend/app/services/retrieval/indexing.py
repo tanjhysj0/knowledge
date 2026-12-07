@@ -13,7 +13,7 @@
 import logging
 import re
 from collections import Counter
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import jieba.posseg as pseg
 from sqlalchemy import delete, select
@@ -130,7 +130,7 @@ def build_chapter_anchors(
 def extract_entity_anchors(
     document_id: int, chunks: List[str]
 ) -> List[EntityAnchor]:
-    """jieba 词性标注抽取实体锚点（每个实体在每个 chunk 至多一条）。
+    """Jieba 词性标注抽取实体锚点（每个实体在每个 chunk 至多一条）。
 
     只保留全书出现 ≥ 2 次的实体：只出现一次的专名多为词性误标，
     同时避免索引表行数爆炸（小说语料每 chunk 专名可达数十个）。
@@ -169,7 +169,7 @@ def extract_entity_anchors(
 
 
 async def extract_event_anchors(
-    document_id: int, chunks: List[str], llm=None
+    document_id: int, chunks: List[str], llm: Optional[Any] = None
 ) -> List[EventAnchor]:
     """LLM 抽取剧情事件；LLM 未配置/调用失败返回空列表（不阻断上传）。"""
     if llm is None:
@@ -182,7 +182,12 @@ async def extract_event_anchors(
 
     anchors: List[EventAnchor] = []
     for batch_start in range(0, len(chunks), _EVENT_BATCH_SIZE):
-        batch = list(enumerate(chunks[batch_start : batch_start + _EVENT_BATCH_SIZE], start=batch_start))
+        batch = list(
+            enumerate(
+                chunks[batch_start : batch_start + _EVENT_BATCH_SIZE],
+                start=batch_start,
+            )
+        )
         if not batch:
             continue
         payload_text = "\n".join(f"[{i}] {text[:300]}" for i, text in batch)
@@ -245,7 +250,7 @@ def _parse_event_result(
 def build_bm25_chunks(
     document_id: int, chunks: List[str]
 ) -> List[Bm25Chunk]:
-    """jieba 分词 tokens 落库（检索时应用层算 BM25）。"""
+    """Jieba 分词 tokens 落库（检索时应用层算 BM25）。"""
     rows: List[Bm25Chunk] = []
     for index, chunk in enumerate(chunks):
         rows.append(

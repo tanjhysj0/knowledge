@@ -12,6 +12,7 @@ from app.models.schemas import (
     ModelProfileUpdate,
 )
 from app.services import embedding_profile as profile_service
+from app.services.embedding_profile import EmbeddingModelListUnsupportedError
 from app.services.llm import is_e2e_mock_request
 from app.services.model_profile import (
     ModelListUnavailableError,
@@ -20,7 +21,6 @@ from app.services.model_profile import (
     ModelProfileNotFoundError,
     ModelProfileSecretError,
 )
-from app.services.embedding_profile import EmbeddingModelListUnsupportedError
 
 router = APIRouter()
 
@@ -43,6 +43,7 @@ def _should_validate(request: Request) -> bool:
 async def list_profiles(
     db: AsyncSession = Depends(get_db),
 ) -> list[ModelProfileResponse]:
+    """列出全部词嵌入配置。"""
     return await profile_service.list_profiles(db)
 
 
@@ -55,6 +56,7 @@ async def list_remote_models(
     payload: ModelProfileListModelsRequest,
     db: AsyncSession = Depends(get_db),
 ) -> ModelProfileListModelsResponse:
+    """拉取远端 provider 的可用模型列表。"""
     try:
         models = await profile_service.list_remote_models(db, payload)
     except EmbeddingModelListUnsupportedError as exc:
@@ -83,6 +85,7 @@ async def create_profile(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> ModelProfileResponse:
+    """新建词嵌入配置。"""
     try:
         return await profile_service.create_profile(
             db, payload, validate=_should_validate(request)
@@ -104,6 +107,7 @@ async def update_profile(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> ModelProfileResponse:
+    """更新指定词嵌入配置。"""
     try:
         return await profile_service.update_profile(
             db, profile_id, payload, validate=_should_validate(request)
@@ -125,6 +129,7 @@ async def delete_profile(
     profile_id: str,
     db: AsyncSession = Depends(get_db),
 ) -> None:
+    """删除指定词嵌入配置。"""
     try:
         await profile_service.delete_profile(db, profile_id)
     except ModelProfileNotFoundError as exc:
@@ -142,6 +147,7 @@ async def set_default_profile(
     profile_id: str,
     db: AsyncSession = Depends(get_db),
 ) -> ModelProfileResponse:
+    """将指定词嵌入配置设为默认。"""
     try:
         return await profile_service.set_default_profile(db, profile_id)
     except ModelProfileNotFoundError as exc:

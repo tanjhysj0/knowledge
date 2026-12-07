@@ -33,6 +33,7 @@ class LocalSentenceTransformerProvider:
         model_name: Optional[str] = None,
         dim: Optional[int] = None,
     ) -> None:
+        """初始化本地 embedding provider 配置。"""
         # 允许注入（单测或后续动态切换）；默认从 settings 读。
         settings = get_settings()
         self._model_name = model_name or settings.embedding_model or DEFAULT_MODEL_NAME

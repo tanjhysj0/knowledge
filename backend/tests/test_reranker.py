@@ -4,12 +4,15 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services.retrieval import RetrievalHit
-from app.services.retrieval.reranker import LLMReranker, RERANK_MARKER, parse_rerank_result
+from app.services.retrieval.reranker import RERANK_MARKER, LLMReranker, parse_rerank_result
 
 
 def _hits() -> list:
     return [
-        RetrievalHit(document_id=1, chunk_index=i, content=f"c{i}", score=0.9 - i * 0.1, strategy="dense")
+        RetrievalHit(
+            document_id=1, chunk_index=i, content=f"c{i}",
+            score=0.9 - i * 0.1, strategy="dense",
+        )
         for i in range(3)
     ]
 

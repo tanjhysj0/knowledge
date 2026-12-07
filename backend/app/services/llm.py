@@ -1,7 +1,9 @@
-from typing import Protocol, List, Dict, AsyncGenerator, Optional
+"""LLM provider 服务：定义统一接口及 OpenAI / Anthropic 实现与工厂函数。"""
 
-from openai import AsyncOpenAI
+from typing import AsyncGenerator, Dict, List, Optional, Protocol
+
 from anthropic import AsyncAnthropic
+from openai import AsyncOpenAI
 from starlette.requests import Request
 
 from app.services import mock_llm
@@ -33,13 +35,15 @@ class OpenAIProvider:
 
     _instance = None
 
-    def __new__(cls):
+    def __new__(cls) -> "OpenAIProvider":
+        """单例构造：首次调用创建实例，后续返回同一实例。"""
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._initialized = False
         return cls._instance
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """初始化 OpenAI 客户端（仅首次执行）。"""
         if getattr(self, "_initialized", False):
             return
         self._initialized = True
@@ -88,13 +92,15 @@ class AnthropicProvider:
 
     _instance = None
 
-    def __new__(cls):
+    def __new__(cls) -> "AnthropicProvider":
+        """单例构造：首次调用创建实例，后续返回同一实例。"""
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._initialized = False
         return cls._instance
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """初始化 Anthropic 客户端（仅首次执行）。"""
         if getattr(self, "_initialized", False):
             return
         self._initialized = True
@@ -175,7 +181,7 @@ def is_e2e_mock_request(request: Optional[Request]) -> bool:
 
 
 def get_llm_provider(request: Optional[Request] = None) -> LLMProvider:
-    """Factory function to get the configured LLM provider.
+    """获取当前配置的 LLM provider。
 
     When ``request`` carries the ``X-E2E-Test: true`` header, return
     :class:`MockLLMProvider` so E2E suites skip the real LLM call. The
@@ -212,7 +218,7 @@ def get_llm_provider(request: Optional[Request] = None) -> LLMProvider:
     return OpenAIProvider()
 
 
-def reset_providers():
+def reset_providers() -> None:
     """Clear LLM provider singletons so the next access rebuilds them with current settings."""
     OpenAIProvider._instance = None
     AnthropicProvider._instance = None
@@ -223,6 +229,7 @@ def reset_providers():
 # #69：读取源切换为运行时默认模型单例（llm_models 默认行镜像），
 # 与 provider 构造共用同一事实源。
 def is_llm_configured() -> tuple[bool, str]:
+    """检测当前默认模型是否已配置 API Key 与 Model。"""
     runtime = get_runtime_model()
     provider_type = runtime.provider_type.lower()
     if provider_type == "anthropic":

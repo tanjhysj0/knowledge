@@ -31,7 +31,7 @@ def _resolve_cover_path(filename: str) -> Path | None:
 
 
 @router.get("/{filename}")
-async def get_cover(filename: str):
+async def get_cover(filename: str) -> FileResponse:
     """返回封面图片；白名单外 / 穿越 / 不存在一律 404。"""
     target = _resolve_cover_path(filename)
     if target is None:

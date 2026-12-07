@@ -5,7 +5,6 @@ from app.models.schemas import LLMStatusResponse
 from app.services.llm import is_llm_configured
 from app.services.runtime_config import get_runtime_model
 
-
 router = APIRouter()
 
 

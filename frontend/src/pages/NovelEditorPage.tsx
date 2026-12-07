@@ -36,6 +36,9 @@ function FormCoverPreview({
   );
 }
 
+/** 小说编辑页：新建与编辑共用，路由驱动模式；保存成功返回管理列表。 */
+// 聚合页面：表单校验 + 上传进度 + 编辑预填集中于此，拆分见后续任务
+// eslint-disable-next-line max-lines-per-function, complexity
 export default function NovelEditorPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -79,9 +82,10 @@ export default function NovelEditorPage() {
         setDoc(fetched);
         setTitle(getDisplayTitle(fetched));
         setError(null);
-      } catch (err: any) {
+      } catch (err) {
         if (cancelled) return;
-        setError(err.response?.status === 404 ? '小说不存在或已被删除' : '加载小说信息失败');
+        const status = (err as { response?: { status?: number } })?.response?.status;
+        setError(status === 404 ? '小说不存在或已被删除' : '加载小说信息失败');
         console.error('Failed to load document:', err);
       } finally {
         if (!cancelled) setLoading(false);
@@ -143,8 +147,10 @@ export default function NovelEditorPage() {
         });
       }
       navigate('/admin');
-    } catch (err: any) {
-      setError(err.response?.data?.detail || (isEditing ? '保存失败' : '上传失败'));
+    } catch (err) {
+      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data
+        ?.detail;
+      setError(detail || (isEditing ? '保存失败' : '上传失败'));
       console.error('Submit failed:', err);
     } finally {
       setIsSubmitting(false);

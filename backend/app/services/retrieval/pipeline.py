@@ -1,4 +1,5 @@
-"""#66：混合检索管线编排——Query Planner → 六路检索 → Fusion → Reranker
+"""#66：混合检索管线编排——Query Planner → 六路检索 → Fusion → Reranker。
+
 → Evidence Pack → Evidence Agent 证据循环。
 
 #71：六路检索与多个子查询均并行执行（asyncio.gather），子查询结果经
@@ -21,11 +22,11 @@ Query Planner 建议（``None`` 等价于不限定）；证据循环的补充检
 import asyncio
 import logging
 import time
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from app.core.config import get_settings
 from app.core.perf import elapsed_ms
-from app.services.retrieval import Retriever, RetrievalHit
+from app.services.retrieval import RetrievalHit, Retriever
 from app.services.retrieval.agent import EvidenceAgent
 from app.services.retrieval.evidence import EvidencePack
 from app.services.retrieval.fusion import merge_hits, normalize_scores, rrf_fusion
@@ -49,19 +50,20 @@ class HybridRetrievalPipeline:
     默认 planner）；``None`` 等价于不限定（现有行为）。
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913,PLR0917 — 构造注入依赖与配置项较多，保持现有装配签名不变
         self,
         retrievers: Dict[str, Retriever],
         planner: Optional[QueryPlanner] = None,
         reranker: Optional[LLMReranker] = None,
         agent: Optional[EvidenceAgent] = None,
-        request=None,
+        request: Optional[Any] = None,
         top_k: Optional[int] = None,
         fused_top_n: Optional[int] = None,
         max_iterations: Optional[int] = None,
         strategies: Optional[List[str]] = None,
         strict: bool = False,
-    ):
+    ) -> None:
+        """注入检索器集合与可选组件，初始化生效集合与默认组件。"""
         self._retrievers = retrievers
         # 正式评测需要看到单路真实异常；线上仍保持单路失败降级。
         self._strict = strict
@@ -90,7 +92,7 @@ class HybridRetrievalPipeline:
             )
         self._agent = agent
 
-    def _resolve_llm(self):
+    def _resolve_llm(self) -> Any:
         from app.services.llm import get_llm_provider
 
         return get_llm_provider(self._request)

@@ -10,6 +10,7 @@ function menuClass(active: boolean): string {
   return `admin-menu-item ${active ? 'active' : ''}`;
 }
 
+/** 管理端布局：左侧菜单（小说管理 / LLM 设置 / 词嵌入设置）+ 右侧路由出口。 */
 export default function AdminLayout() {
   const { pathname } = useLocation();
   const novelsActive = pathname === '/admin' || pathname.startsWith('/admin/novels');

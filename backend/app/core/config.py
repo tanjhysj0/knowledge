@@ -1,11 +1,17 @@
+"""应用配置：环境变量驱动的运行时设置。"""
+
+from functools import lru_cache
+
 from pydantic import ConfigDict
 from pydantic_settings import BaseSettings
-from functools import lru_cache
 
 
 class Settings(BaseSettings):
+    """应用运行时配置，从环境变量与 ``.env`` 文件加载。"""
+
     # Embedding（默认 bge-m3 中英多语言 / dim=1024）
-    embedding_provider: str = "local"  # "local" = sentence-transformers；"http" = 远端 Infinity 服务
+    # "local" = sentence-transformers；"http" = 远端 Infinity 服务
+    embedding_provider: str = "local"
     embedding_model: str = "BAAI/bge-m3"
     embedding_dim: int = 1024
     # "http" 模式下的远端服务地址（Infinity，OpenAI 兼容 /embeddings）。
@@ -64,10 +70,12 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> str:
+        """返回异步数据库连接 URL（asyncpg 驱动）。"""
         return f"postgresql+asyncpg://{self.postgres_user}:{self.postgres_password}@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
 
     @property
     def sync_database_url(self) -> str:
+        """返回同步数据库连接 URL（psycopg2 驱动，供迁移/工具使用）。"""
         return f"postgresql://{self.postgres_user}:{self.postgres_password}@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
 
     model_config = ConfigDict(
@@ -78,4 +86,5 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    """返回全局缓存的 Settings 单例。"""
     return Settings()

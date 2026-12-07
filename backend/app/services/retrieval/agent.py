@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 
 class AgentState(TypedDict, total=False):
+    """证据循环状态机的状态字段（total=False 允许节点增量更新）。"""
+
     question: str
     query_plan: Dict[str, Any]
     document_ids: List[int]
@@ -119,16 +121,17 @@ class EvidenceAgent:
 
     def __init__(
         self,
-        llm=None,
-        retrieve_fn=None,
+        llm: Optional[Any] = None,
+        retrieve_fn: Optional[Any] = None,
         max_iterations: int = 2,
-    ):
+    ) -> None:
+        """注入 LLM 与检索函数，构建证据循环状态图。"""
         self._llm = llm
         self._retrieve_fn = retrieve_fn
         self._max_iterations = max_iterations
         self._graph = self._build_graph()
 
-    def _resolve_llm(self):
+    def _resolve_llm(self) -> Any:
         if self._llm is not None:
             return self._llm
         from app.services.llm import get_llm_provider
@@ -226,7 +229,7 @@ class EvidenceAgent:
     # 图构建与执行
     # ------------------------------------------------------------------
 
-    def _build_graph(self):
+    def _build_graph(self) -> Any:
         builder = StateGraph(AgentState)
         builder.add_node("judge", self._judge)
         builder.add_node("plan_more_queries", self._plan_more_queries)

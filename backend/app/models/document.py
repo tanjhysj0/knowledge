@@ -1,5 +1,9 @@
+"""文档 / 会话 / 消息 ORM 模型。"""
+
 from datetime import datetime
-from sqlalchemy import Column, ForeignKey, Index, Integer, String, DateTime, Text, text
+
+from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, Text, text
+
 from app.core.database import Base
 
 # 文档来源标记：区分前台用户文档与离线评测语料。
@@ -9,6 +13,8 @@ DOCUMENT_SOURCE_EVAL = "eval"
 
 
 class Document(Base):
+    """小说文档 ORM 模型：正文文件元数据与处理状态。"""
+
     __tablename__ = "documents"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -95,6 +101,8 @@ class Conversation(Base):
 
 
 class ChatMessage(Base):
+    """聊天消息 ORM 模型：按会话聚合的单条消息记录。"""
+
     __tablename__ = "chat_messages"
 
     id = Column(Integer, primary_key=True, index=True)

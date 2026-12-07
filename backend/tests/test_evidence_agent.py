@@ -21,7 +21,9 @@ from app.services.retrieval.agent import (
 from app.services.retrieval.planner import QueryPlan
 
 
-def _hit(doc_id: int, chunk: int, content: str = "evidence text", score: float = 0.8) -> RetrievalHit:
+def _hit(
+    doc_id: int, chunk: int, content: str = "evidence text", score: float = 0.8
+) -> RetrievalHit:
     return RetrievalHit(
         document_id=doc_id, chunk_index=chunk, content=content,
         score=score, strategy="dense",

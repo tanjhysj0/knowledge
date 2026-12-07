@@ -7,7 +7,6 @@ from fastapi import FastAPI
 from app.api.router import router
 from app.main import app
 
-
 EXPECTED_METHODS = {
     "/health": {"GET"},
     "/api/documents/upload": {"POST"},

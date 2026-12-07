@@ -4,7 +4,6 @@ import pytest
 from eval.ir_metrics import evaluate_ranked
 from eval.metrics import evaluate_query
 
-
 pytest.importorskip("ir_measures")
 
 

@@ -54,7 +54,8 @@ def parse_rerank_result(
 class LLMReranker:
     """LLM 重排器：``rerank(query, hits)`` 返回重排后的命中。"""
 
-    def __init__(self, llm: Optional[LLMProvider] = None):
+    def __init__(self, llm: Optional[LLMProvider] = None) -> None:
+        """注入 LLM provider（默认经工厂解析）。"""
         self._llm = llm
 
     def _resolve_llm(self) -> LLMProvider:

@@ -35,6 +35,8 @@ interface UseConversationsParams {
   setError: Dispatch<SetStateAction<string | null>>;
 }
 
+/** 会话域 hook：列表加载、聚焦新建、删除、切换与消息历史加载内聚于此。 */
+// eslint-disable-next-line max-lines-per-function -- 会话域状态与多个回调集中于此，拆分见后续任务
 export function useConversations({
   focusedDocId,
   abortRef,
@@ -109,6 +111,8 @@ export function useConversations({
       .catch((err) => {
         console.error('加载会话列表失败:', err);
       });
+  // focusedDocId 仅挂载时确定一次、setError 为稳定 setter，加入依赖会触发重复建会话请求，故保持空依赖
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 激活会话变化时：拉取该会话的消息历史（#35）。

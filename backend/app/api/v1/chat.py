@@ -18,8 +18,8 @@ v1 路由在接入层显式传入全量六路检索策略白名单（:data:`CHAT
 #77：503 拒绝形状抽到 :mod:`app.api.chat_common`，v1 / v2 共用。
 """
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sse_starlette.sse import EventSourceResponse
 from sqlalchemy.ext.asyncio import AsyncSession
+from sse_starlette.sse import EventSourceResponse
 
 from app.api.chat_common import llm_unavailable_events, llm_unavailable_json
 from app.core.database import get_db
@@ -42,7 +42,7 @@ async def chat(
     request: Request,
     payload: ChatRequest,
     db: AsyncSession = Depends(get_db),
-):
+) -> ChatResponse:
     """Non-streaming RAG-based chat endpoint.
 
     #76/#79：接入层传入动态推导的"当前启用全集"白名单（:data:`CHAT_STRATEGIES`）。
@@ -75,7 +75,7 @@ async def chat_stream(
     request: Request,
     payload: ChatRequest,
     db: AsyncSession = Depends(get_db),
-):
+) -> EventSourceResponse:
     """Streaming RAG-based chat with multi-turn context.
 
     ``conversation_id`` 不存在时 ``chat_service.stream_answer`` 会发出

@@ -125,7 +125,10 @@ class TestChapterRetriever:
             # 模拟 SQL：按语句路由，anchor 按章节号、chunk 按 [start, end) 区间过滤。
             sql = str(statement).lower()
             if "bm25_chunks" in sql:
-                return isinstance(row, Bm25Chunk) and anchor.chunk_start <= row.chunk_index < anchor.chunk_end
+                return (
+                    isinstance(row, Bm25Chunk)
+                    and anchor.chunk_start <= row.chunk_index < anchor.chunk_end
+                )
             if "chapter_anchors" in sql:
                 return isinstance(row, ChapterAnchor) and row.chapter_no == 3
             return False
@@ -147,7 +150,9 @@ class TestChapterRetriever:
 
     @pytest.mark.asyncio
     async def test_db_failure_degrades_to_empty(self):
-        retriever = ChapterRetriever(session_factory=lambda: (_ for _ in ()).throw(RuntimeError("db down")))
+        retriever = ChapterRetriever(
+            session_factory=lambda: (_ for _ in ()).throw(RuntimeError("db down"))
+        )
         assert await retriever.retrieve("第3章", [1]) == []
 
 
@@ -176,7 +181,9 @@ class TestEntityRetriever:
 
     @pytest.mark.asyncio
     async def test_db_failure_degrades_to_empty(self):
-        retriever = EntityRetriever(session_factory=lambda: (_ for _ in ()).throw(RuntimeError("db down")))
+        retriever = EntityRetriever(
+            session_factory=lambda: (_ for _ in ()).throw(RuntimeError("db down"))
+        )
         assert await retriever.retrieve("张三", [1]) == []
 
 
@@ -213,5 +220,7 @@ class TestEventRetriever:
 
     @pytest.mark.asyncio
     async def test_db_failure_degrades_to_empty(self):
-        retriever = EventRetriever(session_factory=lambda: (_ for _ in ()).throw(RuntimeError("db down")))
+        retriever = EventRetriever(
+            session_factory=lambda: (_ for _ in ()).throw(RuntimeError("db down"))
+        )
         assert await retriever.retrieve("大战", [1]) == []

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- SettingsPage 含大量内置服务商预设与两步表单逻辑，超 500 行；拆分预设表与表单子组件见后续任务 */
 import { useEffect, useRef, useState } from 'react';
 import { embeddingProfilesApi, modelProfilesApi } from '../services/api';
 import type { ModelProfile, ModelProfileUpdate } from '../types';
@@ -176,6 +177,9 @@ interface SettingsPageProps {
   kind?: SettingsKind;
 }
 
+/** 模型 / 词嵌入配置页：服务商选择 → 表单填写 → 保存，新建与编辑共用。 */
+// 聚合页面：服务商预设 + 两步表单 + 表格操作集中于此，拆分见后续任务
+// eslint-disable-next-line max-lines-per-function, complexity
 export default function SettingsPage({ kind = 'llm' }: SettingsPageProps) {
   const isEmbedding = kind === 'embedding';
   const resourceName = isEmbedding ? '词嵌入配置' : '模型配置';
@@ -218,6 +222,8 @@ export default function SettingsPage({ kind = 'llm' }: SettingsPageProps) {
   useEffect(() => {
     setLoading(true);
     loadProfiles();
+  // loadProfiles 每次渲染重建，加入依赖会导致每次渲染重复请求；仅在 kind 变化时重新加载
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind]);
 
   const openCreate = () => {
@@ -350,8 +356,15 @@ export default function SettingsPage({ kind = 'llm' }: SettingsPageProps) {
     try {
       if (editing) {
         const original = matchProvider(editing.base_url, activeProviderPresets);
-        const originalName = resolveProfileName(original.provider, original.variant, editing.base_url);
-        const name = editing.name === originalName ? uniqueProfileName(baseName, existingNames) : editing.name;
+        const originalName = resolveProfileName(
+          original.provider,
+          original.variant,
+          editing.base_url
+        );
+        const name =
+          editing.name === originalName
+            ? uniqueProfileName(baseName, existingNames)
+            : editing.name;
         // 编辑只提交变化过的字段（后端只对变化项做校验与探测）。
         const payload: ModelProfileUpdate = {};
         if (form.base_url !== editing.base_url) payload.base_url = form.base_url;

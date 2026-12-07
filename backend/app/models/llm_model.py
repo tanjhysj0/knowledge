@@ -1,5 +1,9 @@
+"""LLM 模型配置 ORM 模型（已迁移至 model_profiles，仅保留兼容表）。"""
+
 from datetime import datetime
+
 from sqlalchemy import Boolean, Column, DateTime, Index, Integer, String, text
+
 from app.core.database import Base
 
 

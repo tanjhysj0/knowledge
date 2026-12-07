@@ -15,6 +15,7 @@ interface CoverImageProps {
   alt: string;
 }
 
+/** 共享封面组件：有封面显示 img，无封面显示默认封面图（首页 / 管理列表 / 编辑表单共用）。 */
 export default function CoverImage({
   path,
   imgClassName,

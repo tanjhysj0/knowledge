@@ -6,6 +6,7 @@ interface DefaultCoverProps {
   className?: string;
 }
 
+/** 默认封面图：内置 SVG 书形占位，无封面小说统一使用。 */
 export default function DefaultCover({ className }: DefaultCoverProps) {
   return (
     <svg

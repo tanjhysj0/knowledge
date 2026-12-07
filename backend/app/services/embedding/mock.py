@@ -33,19 +33,23 @@ class MockEmbeddingProvider:
         model_name: Optional[str] = None,
         dim: Optional[int] = None,
     ) -> None:
+        """初始化 mock embedding provider 配置。"""
         settings = get_settings()
         self._model_name = model_name or settings.embedding_model or "mock-embedding"
         self._dim = dim if dim is not None else (settings.embedding_dim or 1024)
 
     @property
     def model_name(self) -> str:
+        """已配置的 mock 模型名。"""
         return self._model_name
 
     @property
     def dim(self) -> int:
+        """Embedding 向量维度（与 ``settings.embedding_dim`` 对齐）。"""
         return self._dim
 
     def embed_texts(self, texts: List[str]) -> List[List[float]]:
+        """对每个输入返回一个全 0 占位向量。"""
         if not texts:
             return []
         zero = [0.0] * self._dim

@@ -152,7 +152,8 @@ async def update_conversation(
 
 
 async def delete_conversation(db: AsyncSession, conversation_id: int) -> None:
-    """删除会话本身；其下消息由 ``ChatMessage.conversation_id`` 的
+    """删除会话本身；其下消息由 ``ChatMessage.conversation_id`` 的.
+
     ``ON DELETE CASCADE`` 外键约定清理（SQLAlchemy 需要 DB 支持）。
     """
     conv = await get_conversation(db, conversation_id)
@@ -177,7 +178,8 @@ async def list_messages(
 async def touch_conversation(
     db: AsyncSession, conversation_id: int, *, delta: int = 1
 ) -> None:
-    """在追加消息后由 :mod:`app.services.chat` 调用以更新 ``updated_at`` /
+    """在追加消息后由 :mod:`app.services.chat` 调用以更新 ``updated_at`` /.
+
     ``message_count``，并 ``commit``。
     """
     result = await db.execute(

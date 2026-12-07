@@ -33,6 +33,7 @@ class RetrievalHit:
     chapter: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
+        """序列化为字典，便于 SSE 事件与日志透出。"""
         return {
             "document_id": self.document_id,
             "chunk_index": self.chunk_index,
@@ -63,7 +64,9 @@ class Retriever(Protocol):
         query: str,
         document_ids: Optional[List[int]] = None,
         top_k: int = 5,
-    ) -> List[RetrievalHit]: ...
+    ) -> List[RetrievalHit]:
+        """按查询词检索，返回 top-k 命中列表。"""
+        ...
 
     def decorate_query(self, query: str, plan: "QueryPlan") -> str:
         """把 QueryPlan 线索拼进检索词；默认透传原始 query（可选钩子）。"""

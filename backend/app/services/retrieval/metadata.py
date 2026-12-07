@@ -11,7 +11,7 @@ chunk 内容（不依赖向量存储，索引缺失时自动降级为空）：
 """
 import asyncio
 import re
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from sqlalchemy import select
 
@@ -60,7 +60,8 @@ def _parse_chapter_number(raw: str) -> int:
 class _AnchorSessionMixin:
     """三路元数据检索器共用的 PG 会话访问（session 工厂可注入）。"""
 
-    def __init__(self, session_factory=None):
+    def __init__(self, session_factory: Optional[Any] = None) -> None:
+        """注入 session 工厂（默认走应用全局工厂）。"""
         self._session_factory = session_factory or get_session_maker()
 
 
@@ -83,6 +84,7 @@ class ChapterRetriever(_AnchorSessionMixin):
         document_ids: Optional[List[int]] = None,
         top_k: int = 5,
     ) -> List[RetrievalHit]:
+        """从查询词解析章节号，返回该章节覆盖的 chunk 命中。"""
         if not query or not query.strip():
             return []
         chapter_no = extract_chapter_no(query)
@@ -154,6 +156,7 @@ class EntityRetriever(_AnchorSessionMixin):
         document_ids: Optional[List[int]] = None,
         top_k: int = 5,
     ) -> List[RetrievalHit]:
+        """按 query 分词匹配实体锚点，返回命中的 chunk。"""
         if not query or not query.strip():
             return []
         loop = asyncio.get_running_loop()
@@ -206,6 +209,7 @@ class EventRetriever(_AnchorSessionMixin):
         document_ids: Optional[List[int]] = None,
         top_k: int = 5,
     ) -> List[RetrievalHit]:
+        """按 query 分词与事件名重叠匹配，返回命中的 chunk。"""
         if not query or not query.strip():
             return []
         loop = asyncio.get_running_loop()

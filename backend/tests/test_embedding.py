@@ -17,8 +17,6 @@ bge-m3 模型本体 ~2.2GB，且首次加载需要网络/磁盘缓存；CI 与�
 需 ``DOCQA_RUN_REAL_EMBEDDING_TESTS=1`` 才执行）。
 """
 
-import os
-from typing import List
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -40,6 +38,8 @@ from app.services.embedding.factory import (
 from app.services.embedding.local import (
     BGE_M3_DIM,
     DEFAULT_MODEL_NAME,
+)
+from app.services.embedding.local import (
     LocalSentenceTransformerProvider as LocalProviderDirect,
 )
 

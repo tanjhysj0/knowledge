@@ -15,6 +15,7 @@ interface MessageItemProps {
   documents: Document[];
 }
 
+/** 单条消息子组件：角色标签、思考过程展开、正文与 RAG 来源区。 */
 export default function MessageItem({
   msg,
   thinkingOpen,

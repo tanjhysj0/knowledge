@@ -102,7 +102,7 @@ class _FakeAsyncSession:
     async def rollback(self):
         self.rollbacks += 1
 
-    async def execute(self, statement):
+    async def execute(self, statement):  # noqa: C901, PLR0911  测试桩模拟多类 SQL 执行，分支多不宜拆分
         from sqlalchemy.sql import Select
 
         if isinstance(statement, Select):
@@ -181,8 +181,8 @@ class TestAsk:
         fake_llm = MagicMock()
         fake_llm.chat = AsyncMock(return_value="Hello back")
 
-        with patch.object(chat_service, "RAGService") as MockRAG:
-            mock_instance = MockRAG.return_value
+        with patch.object(chat_service, "RAGService") as mock_rag:
+            mock_instance = mock_rag.return_value
             mock_instance.aretrieve = AsyncMock(return_value=fake_hits)
             mock_instance._llm = MagicMock(return_value=fake_llm)
             mock_instance._build_rag_prompt = MagicMock(return_value="RAG PROMPT")
@@ -217,8 +217,8 @@ class TestAsk:
         fake_llm = MagicMock()
         fake_llm.chat = AsyncMock(return_value="Answer text")
 
-        with patch.object(chat_service, "RAGService") as MockRAG:
-            mock_instance = MockRAG.return_value
+        with patch.object(chat_service, "RAGService") as mock_rag:
+            mock_instance = mock_rag.return_value
             mock_instance.aretrieve = AsyncMock(return_value=fake_hits)
             mock_instance._llm = MagicMock(return_value=fake_llm)
             mock_instance._build_rag_prompt = MagicMock(return_value="RAG PROMPT")
@@ -258,8 +258,8 @@ class TestAsk:
         fake_llm = MagicMock()
         fake_llm.chat = AsyncMock(return_value="x")
 
-        with patch.object(chat_service, "RAGService") as MockRAG:
-            mock_instance = MockRAG.return_value
+        with patch.object(chat_service, "RAGService") as mock_rag:
+            mock_instance = mock_rag.return_value
             mock_instance.aretrieve = AsyncMock(return_value=[])
             mock_instance._llm = MagicMock(return_value=fake_llm)
             mock_instance._build_rag_prompt = MagicMock(return_value="RAG PROMPT")
@@ -288,8 +288,8 @@ class TestAsk:
         fake_llm = MagicMock()
         fake_llm.chat = AsyncMock(return_value="x")
 
-        with patch.object(chat_service, "RAGService") as MockRAG:
-            mock_instance = MockRAG.return_value
+        with patch.object(chat_service, "RAGService") as mock_rag:
+            mock_instance = mock_rag.return_value
             mock_instance.aretrieve = AsyncMock(return_value=[])
             mock_instance._llm = MagicMock(return_value=fake_llm)
             mock_instance._build_rag_prompt = MagicMock(return_value="RAG PROMPT")
@@ -319,8 +319,8 @@ class TestAsk:
         fake_llm = MagicMock()
         fake_llm.chat = AsyncMock(return_value="x")
 
-        with patch.object(chat_service, "RAGService") as MockRAG:
-            mock_instance = MockRAG.return_value
+        with patch.object(chat_service, "RAGService") as mock_rag:
+            mock_instance = mock_rag.return_value
             mock_instance.aretrieve = AsyncMock(return_value=[])
             mock_instance._llm = MagicMock(return_value=fake_llm)
             mock_instance._dedupe_sources = RAGService._dedupe_sources
@@ -350,8 +350,8 @@ class TestReadyDocumentFilter:
         fake_llm = MagicMock()
         fake_llm.chat = AsyncMock(return_value="ok")
 
-        with patch.object(chat_service, "RAGService") as MockRAG:
-            mock_instance = MockRAG.return_value
+        with patch.object(chat_service, "RAGService") as mock_rag:
+            mock_instance = mock_rag.return_value
             mock_instance.aretrieve = AsyncMock(return_value=[
                 {"document_id": 2, "chunk_index": 0, "content": "x", "distance": 0.1}
             ])
@@ -384,8 +384,8 @@ class TestReadyDocumentFilter:
         fake_llm = MagicMock()
         fake_llm.chat = AsyncMock(return_value="external answer")
 
-        with patch.object(chat_service, "RAGService") as MockRAG:
-            mock_instance = MockRAG.return_value
+        with patch.object(chat_service, "RAGService") as mock_rag:
+            mock_instance = mock_rag.return_value
             mock_instance.aretrieve = AsyncMock(return_value=[])
             mock_instance._llm = MagicMock(return_value=fake_llm)
             mock_instance._build_rag_prompt = MagicMock(return_value="RAG")
@@ -415,9 +415,9 @@ class TestReadyDocumentFilter:
         async def fake_stream(messages):
             yield "ok"
 
-        with patch.object(chat_service, "RAGService") as MockRAG, \
+        with patch.object(chat_service, "RAGService") as mock_rag, \
              patch("app.services.rag.RAGService._llm") as mock_llm:
-            mock_instance = MockRAG.return_value
+            mock_instance = mock_rag.return_value
             mock_instance.aretrieve = AsyncMock(return_value=[])
             mock_instance._dedupe_sources = RAGService._dedupe_sources
             mock_instance._build_external_prompt = MagicMock(return_value="EXT")
@@ -756,12 +756,12 @@ class TestTouchConversationOnWrite:
         fake_llm = MagicMock()
         fake_llm.chat = AsyncMock(return_value="x")
 
-        with patch.object(chat_service, "RAGService") as MockRAG, \
+        with patch.object(chat_service, "RAGService") as mock_rag, \
              patch.object(
                  chat_service, "touch_conversation",
                  new=AsyncMock(),
              ) as mock_touch:
-            mock_instance = MockRAG.return_value
+            mock_instance = mock_rag.return_value
             mock_instance.aretrieve = AsyncMock(return_value=[])
             mock_instance._llm = MagicMock(return_value=fake_llm)
             mock_instance._dedupe_sources = RAGService._dedupe_sources

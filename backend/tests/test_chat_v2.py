@@ -470,7 +470,7 @@ class TestV2EvidenceStrategiesWithinWhitelist:
 
         prompt = fake_llm.planner_prompts[0]
         line = next(
-            l for l in prompt.splitlines() if l.startswith(AVAILABLE_STRATEGIES_LINE)
+            ln for ln in prompt.splitlines() if ln.startswith(AVAILABLE_STRATEGIES_LINE)
         )
         assert line == AVAILABLE_STRATEGIES_LINE + "dense, bm25"
 

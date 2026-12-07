@@ -1,11 +1,14 @@
-from typing import List
+"""文本分块服务：将长文本切分为有重叠的片段，用于存储与检索。"""
+
 import re
+from typing import List
 
 
 class TextChunker:
     """Split text into overlapping chunks for storage and retrieval."""
 
-    def __init__(self, chunk_size: int = 500, overlap: int = 50):
+    def __init__(self, chunk_size: int = 500, overlap: int = 50) -> None:
+        """初始化分块参数。"""
         self.chunk_size = chunk_size
         self.overlap = overlap
 

@@ -54,6 +54,7 @@ class MockLLMProvider:
         fail_with_error: bool = False,
         judge_sufficient: bool = True,
     ) -> None:
+        """初始化 mock provider 的行为开关。"""
         self._include_thinking = include_thinking
         self._fail_with_error = fail_with_error
         self._judge_sufficient = judge_sufficient
@@ -63,8 +64,10 @@ class MockLLMProvider:
         messages: List[Dict[str, str]],
         temperature: float = 0.7,
     ) -> str:
-        """``#45`` 注入失败时直接抛 :class:`RuntimeError`；否则按 prompt 标记
-        返回确定性响应（无标记时返回固定回答）。"""
+        """``#45`` 注入失败时直接抛 :class:`RuntimeError`；否则按 prompt 标记.
+
+        返回确定性响应（无标记时返回固定回答）。
+        """
         if self._fail_with_error:
             raise RuntimeError(MOCK_LLM_ERROR_MESSAGE)
         content = messages[-1]["content"] if messages else ""
@@ -79,13 +82,11 @@ class MockLLMProvider:
         if content.startswith("[EXTRACT_TRIPLES]"):
             # #80：返回固定三元组，供 E2E 对图数据表/查询接口做确定性断言。
             return json.dumps(MOCK_EXTRACT_TRIPLES_RESPONSE, ensure_ascii=False)
-        if self._include_thinking:
-            return MOCK_THINKING_PREFIX + MOCK_LLM_ANSWER
-        return MOCK_LLM_ANSWER
+        return (MOCK_THINKING_PREFIX if self._include_thinking else "") + MOCK_LLM_ANSWER
 
     @staticmethod
     def _mock_plan_response(prompt: str) -> str:
-        """planner mock：sub_queries 回填 prompt 中的原问题（dense 检索不受影响）。
+        """Planner mock：sub_queries 回填 prompt 中的原问题（dense 检索不受影响）。
 
         #79：strategies 按 prompt 中动态生成的可用策略列表返回（v1 全量 /
         v2 子集均可断言、不越界）；prompt 无可用策略行（旧格式）时回退

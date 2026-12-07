@@ -36,3 +36,6 @@ test-results
 .venv-eval/
 eval_work/
 eval-results/
+
+# Ruff 本地缓存
+.ruff_cache/

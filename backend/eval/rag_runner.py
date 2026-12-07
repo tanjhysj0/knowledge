@@ -148,7 +148,7 @@ def aggregate_quality(records: Sequence[RagQueryResult]) -> QualitySummary:
     )
 
 
-async def run_rag_query(
+async def run_rag_query(  # noqa: C901  流式回答分阶段计时，分支集中不宜拆分
     service: Any,
     query: EvalQuery,
     *,
@@ -252,7 +252,7 @@ def _query_document_ids(
     return resolved
 
 
-async def evaluate_rag_dataset(
+async def evaluate_rag_dataset(  # noqa: PLR0913  评测编排参数较多，集中传参更清晰
     dataset: EvalDataset,
     *,
     document_ids: Sequence[int],

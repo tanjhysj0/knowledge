@@ -405,7 +405,7 @@ async def _insert_indexes(
         )
 
 
-async def ingest_dataset(
+async def ingest_dataset(  # noqa: PLR0913  评测入库参数较多，均为可选配置项
     dataset: EvalDataset,
     work_dir: Path,
     *,

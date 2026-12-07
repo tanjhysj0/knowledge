@@ -1,8 +1,8 @@
 """评测时延与可靠性统计单测。"""
 import pytest
 
-from eval.timing import aggregate_reliability, summarize_latency
 from eval.runner import QueryRunRecord
+from eval.timing import aggregate_reliability, summarize_latency
 
 
 def test_latency_summary_uses_linear_percentiles():

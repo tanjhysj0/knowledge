@@ -12,6 +12,7 @@ export interface LLMBannerState {
   showSettingsLink: boolean;
 }
 
+/** LLM banner hook：preflight 状态拉取、未配置提示与运行时失败展示。 */
 export function useLLMBanner() {
   // #45：preflight 检出的 LLM 状态 + 用户主动 dismiss 标志。
   const [llmBanner, setLlmBanner] = useState<LLMBannerState | null>(null);

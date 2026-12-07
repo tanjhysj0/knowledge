@@ -1,5 +1,4 @@
 """Unit tests for TextChunker."""
-import pytest
 from app.services.chunker import TextChunker
 
 

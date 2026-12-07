@@ -73,7 +73,9 @@ def normalize_query_rows(rows: Iterable[Mapping[str, Any]]) -> List[Tuple[str, s
     return queries
 
 
-def _iter_scored_docs(row: Mapping[str, Any]) -> Iterable[Tuple[str, int]]:
+def _iter_scored_docs(  # noqa: C901  兼容多种 qrels 结构，分支多不宜拆分
+    row: Mapping[str, Any],
+) -> Iterable[Tuple[str, int]]:
     """展开一行 qrels 里的 (doc_id, score)，兼容扁平与列表两种结构。"""
     flat_doc_id = _first(row, _DID_KEYS)
     if flat_doc_id is not None and not isinstance(
@@ -178,7 +180,7 @@ def _classify_split(columns: set[str], split_name: str) -> Optional[str]:
     return None
 
 
-def export_hf_dataset(
+def export_hf_dataset(  # noqa: C901  数据集加载与分片归类逻辑集中，拆分影响可读性
     dataset_name: str,
     out_dir: Path,
     config: Optional[str] = None,

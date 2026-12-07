@@ -14,7 +14,6 @@ from app.api import (
 from app.api.v1 import chat as v1_chat
 from app.api.v2 import chat as v2_chat
 
-
 router = APIRouter()
 
 

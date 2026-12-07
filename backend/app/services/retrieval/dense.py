@@ -30,7 +30,8 @@ class DenseRetriever:
         plan_resolver: Optional[
             Callable[[Optional[List[int]]], "QueryPlan"]
         ] = None,
-    ):
+    ) -> None:
+        """注入向量存储、严格模式与计划解析器，初始化计划缓存。"""
         # 底层存储可注入（单测 mock）；默认每次构造新实例与旧行为一致。
         self._vector_store = vector_store or VectorStoreService()
         # 线上默认降级；评测装配会开启严格模式以保留真实失败状态。

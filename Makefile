@@ -1,4 +1,4 @@
-.PHONY: help start stop restart test unit-test e2e-test eval-install eval-smoke eval-retrieval eval-rag eval-prepare-hf eval-db install install-backend install-frontend deps-pull deps-up docker-build docker-up docker-down docker-logs services-up services-down
+.PHONY: help start stop restart test unit-test e2e-test lint lint-backend lint-frontend eval-install eval-smoke eval-retrieval eval-rag eval-prepare-hf eval-db install install-backend install-frontend deps-pull deps-up docker-build docker-up docker-down docker-logs services-up services-down
 
 # 本机原生运行时目录：存放本地后端/前端进程的 PID 与日志（已 gitignore）。
 RUN_DIR := .run
@@ -17,6 +17,9 @@ help:
 	@echo "  make install-backend - Install backend dependencies"
 	@echo "  make install-frontend - Install frontend dependencies"
 	@echo "  make test            - Run all tests (unit + e2e)"
+	@echo "  make lint            - Run all linters (backend Ruff + frontend ESLint)"
+	@echo "  make lint-backend    - Run backend lint (Ruff)"
+	@echo "  make lint-frontend   - Run frontend lint (ESLint)"
 	@echo "  make unit-test       - Run backend unit tests (pytest)"
 	@echo "  make e2e-test        - Run frontend E2E tests (Playwright)"
 	@echo "  make eval-install    - Install isolated eval deps (datasets/ir_measures/TruLens)"
@@ -46,6 +49,19 @@ install-frontend:
 
 # Run all tests
 test: unit-test e2e-test
+
+# 静态检查：后端 Ruff + 前端 ESLint，只输出报告不修改代码。
+# 用 -k 保证前后端都会跑完并各自输出报告，任一项有问题时整体仍返回非零。
+lint:
+	$(MAKE) -k lint-backend lint-frontend
+
+# 后端 Ruff 检查（排除 .venv-eval / uploads / 评测产物，见 backend/pyproject.toml）。
+lint-backend:
+	cd backend && ruff check .
+
+# 前端 ESLint 检查（配置见 frontend/eslint.config.js）。
+lint-frontend:
+	cd frontend && npm run lint
 
 # Run backend unit tests
 unit-test:

@@ -42,6 +42,7 @@ class RemoteEmbeddingProvider:
         timeout: float = 120.0,
         api_key: Optional[str] = None,
     ) -> None:
+        """初始化远端 embedding provider 配置。"""
         # 允许注入（单测或后续动态切换）；默认从 settings 读。
         settings = get_settings()
         self._model_name = model_name or settings.embedding_model or "BAAI/bge-m3"

@@ -5,7 +5,7 @@
 替换纯 I/O 边界。
 """
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, mock_open, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -14,11 +14,7 @@ from app.services.documents import (
     CoverTooLargeError,
     CoverTypeError,
     DocumentBusyError,
-    DocumentChunkError,
-    DocumentEmbeddingError,
-    DocumentEmptyError,
     DocumentNotFoundError,
-    DocumentParseError,
     DocumentTitleError,
     EmbeddingDimensionMismatchError,
     EmbeddingProfileInvalidError,

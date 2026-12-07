@@ -17,8 +17,8 @@ SSE 事件序列（thinking / message / evidence / done / error）、404（会�
 流式先产 ``event: error``（带 ``reason``）再 ``event: done``。
 """
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sse_starlette.sse import EventSourceResponse
 from sqlalchemy.ext.asyncio import AsyncSession
+from sse_starlette.sse import EventSourceResponse
 
 from app.api.chat_common import llm_unavailable_events, llm_unavailable_json
 from app.core.database import get_db
@@ -39,7 +39,7 @@ async def chat(
     request: Request,
     payload: ChatRequest,
     db: AsyncSession = Depends(get_db),
-):
+) -> ChatResponse:
     """Non-streaming RAG-based chat endpoint (v2).
 
     #77：接入层固定传入子集检索策略白名单（:data:`CHAT_STRATEGIES`）。
@@ -72,7 +72,7 @@ async def chat_stream(
     request: Request,
     payload: ChatRequest,
     db: AsyncSession = Depends(get_db),
-):
+) -> EventSourceResponse:
     """Streaming RAG-based chat with multi-turn context (v2).
 
     ``conversation_id`` 不存在时 ``chat_service.stream_answer`` 会发出

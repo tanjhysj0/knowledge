@@ -77,7 +77,7 @@ class EvalDataset:
                 result[query.id] = relevant
         return result
 
-    def validate(self) -> None:
+    def validate(self) -> None:  # noqa: C901  数据完整性校验分支多，拆分影响可读性
         """数据完整性校验：id 唯一、qrels 不引用不存在的文档/query。"""
         if not self.corpus:
             raise ValueError("数据集 corpus 为空")

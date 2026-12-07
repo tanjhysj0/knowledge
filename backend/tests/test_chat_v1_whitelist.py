@@ -16,8 +16,7 @@ import pytest
 
 from app.api.v1 import chat as chat_module
 from app.models.schemas import ChatRequest
-from app.services.retrieval import assembly
-from app.services.retrieval import RetrievalHit
+from app.services.retrieval import RetrievalHit, assembly
 from app.services.retrieval.agent import JUDGE_MARKER, PLAN_QUERIES_MARKER
 from app.services.retrieval.planner import AVAILABLE_STRATEGIES_LINE, PLANNER_MARKER
 from app.services.retrieval.reranker import RERANK_MARKER
@@ -192,7 +191,7 @@ class TestV1EvidenceStrategiesWithinWhitelist:
         # planner prompt 的可用策略列表 = v1 白名单（当前启用全集）
         prompt = fake_llm.planner_prompts[0]
         line = next(
-            l for l in prompt.splitlines() if l.startswith(AVAILABLE_STRATEGIES_LINE)
+            ln for ln in prompt.splitlines() if ln.startswith(AVAILABLE_STRATEGIES_LINE)
         )
         assert line == AVAILABLE_STRATEGIES_LINE + ", ".join(chat_module.CHAT_STRATEGIES)
 

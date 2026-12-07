@@ -34,6 +34,8 @@ interface UseChatStreamParams {
   showLLMBanner: (message: string, showSettingsLink: boolean) => void;
 }
 
+/** 流式问答发送 hook：用户消息追加、SSE 循环解析与失败回滚内聚于此。 */
+// eslint-disable-next-line max-lines-per-function -- hook 内聚发送全流程，参数与状态较多，拆分见后续任务
 export function useChatStream({
   activeConvId,
   conversations,
@@ -46,6 +48,8 @@ export function useChatStream({
 }: UseChatStreamParams) {
   const [input, setInput] = useState('');
 
+  // send 内聚 SSE 流式解析与多分支失败处理，拆分需重构消息流转，留作后续任务
+  // eslint-disable-next-line max-lines-per-function, complexity
   const send = async () => {
     if (!input.trim() || isLoading) return;
     if (activeConvId === null) return;
@@ -172,8 +176,9 @@ export function useChatStream({
           }
         }
       }
-    } catch (err: any) {
-      if (err?.name === 'AbortError') {
+    } catch (err) {
+      const e = err as { name?: string; message?: string } | null;
+      if (e?.name === 'AbortError') {
         // 主动取消：忽略错误（典型场景：切换会话时）
       } else if (err instanceof LLMUnavailableError) {
         // #45 LLM 不可用：显示红字 banner 并清掉本轮的用户/助手占位消息。
@@ -182,7 +187,7 @@ export function useChatStream({
           prev.filter((m) => m.id !== userMessage.id && m.id !== assistantId)
         );
       } else {
-        setError(err.message || '发送消息失败');
+        setError(e?.message || '发送消息失败');
         // Remove the user message if the request failed
         setMessages((prev) => prev.filter((m) => m.id !== userMessage.id));
       }

@@ -24,7 +24,7 @@ async def graph_neighbors(
     document_id: int,
     name: str,
     db: AsyncSession = Depends(get_db),
-):
+) -> GraphNeighborsResponse:
     """按实体名查一跳邻居（含方向与源文本块引用）。"""
     neighbors = await graph_service.get_neighbors(db, document_id, name)
     return GraphNeighborsResponse(name=name, neighbors=neighbors)
@@ -34,7 +34,7 @@ async def graph_neighbors(
 async def graph_triples(
     document_id: int,
     db: AsyncSession = Depends(get_db),
-):
+) -> list[GraphRelationResponse]:
     """按文档查全部三元组（含来源 chunk 引用）。"""
     return await graph_service.list_triples(db, document_id)
 
@@ -43,7 +43,7 @@ async def graph_triples(
 async def create_graph_triple(
     payload: GraphRelationCreate,
     db: AsyncSession = Depends(get_db),
-):
+) -> GraphRelationResponse:
     """写入三元组并同步实体表；供测试与后续检索器使用。"""
     # ``object`` 为 Pydantic 字段名，服务层参数用 ``object_`` 避让内置名，
     # 故显式传参而非 ``**model_dump()``。

@@ -20,7 +20,7 @@ from app.models.schemas import (
     DocumentResponse,
     PaginatedDocumentsResponse,
 )
-from app.services.llm import is_e2e_mock_request
+from app.services import documents as document_service
 from app.services.documents import (
     ALLOWED_COVER_EXTS,
     CoverTooLargeError,
@@ -31,7 +31,7 @@ from app.services.documents import (
     EmbeddingDimensionMismatchError,
     EmbeddingProfileInvalidError,
 )
-from app.services import documents as document_service
+from app.services.llm import is_e2e_mock_request
 
 router = APIRouter()
 settings = get_settings()
@@ -40,14 +40,14 @@ _ALLOWED_FILE_TYPES = {"txt", "md", "pdf", "docx"}
 
 
 @router.post("/upload", response_model=DocumentResponse)
-async def upload_document(
+async def upload_document(  # noqa: PLR0917  # 依赖注入参数无法合并
     request: Request,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     cover: Optional[UploadFile] = File(None),
     title: Optional[str] = Form(None),
     db: AsyncSession = Depends(get_db),
-):
+) -> DocumentResponse:
     """上传小说正文（必填）与封面（可选，#48）。
 
     校验顺序（#48）：先正文 type/size → 读正文 → 再封面 ext/size → 读封面。
@@ -116,9 +116,11 @@ async def list_documents(
     page_size: int = 10,
     all_statuses: bool = False,
     db: AsyncSession = Depends(get_db),
-):
-    """#63：前台书架默认仅返回 ``ready`` 小说；``all_statuses=true``
-    时管理端获得全量视图（含 pending/processing/failed）。"""
+) -> PaginatedDocumentsResponse:
+    """#63：前台书架默认仅返回 ``ready`` 小说；``all_statuses=true`` 时返回全量视图。
+
+    全量视图含 pending/processing/failed 状态的小说（管理端使用）。
+    """
     return await document_service.list_documents(
         db=db,
         page=page,
@@ -131,7 +133,7 @@ async def list_documents(
 async def get_document(
     document_id: int,
     db: AsyncSession = Depends(get_db),
-):
+) -> DocumentResponse:
     """单文档详情：管理端编辑页按 id 拉取预填数据。不存在返回 404。"""
     try:
         return await document_service.get_document(db=db, document_id=document_id)
@@ -145,7 +147,7 @@ async def update_document(
     title: Optional[str] = Form(None),
     cover: Optional[UploadFile] = File(None),
     db: AsyncSession = Depends(get_db),
-):
+) -> DocumentResponse:
     """编辑小说（#53）：仅改小说名与换封面，正文不可换。
 
     校验顺序：先封面 ext/size → 读封面 → 服务层编辑（title 缺省表示不修改）。
@@ -187,7 +189,8 @@ async def update_document(
 async def delete_document(
     document_id: int,
     db: AsyncSession = Depends(get_db),
-):
+) -> dict[str, str]:
+    """删除小说及其全部索引数据；不存在返回 404。"""
     try:
         await document_service.delete_document(db=db, document_id=document_id)
     except DocumentNotFoundError as exc:
@@ -202,7 +205,7 @@ async def reindex_document(
     background_tasks: BackgroundTasks,
     payload: Optional[DocumentReindexRequest] = None,
     db: AsyncSession = Depends(get_db),
-):
+) -> DocumentResponse:
     """重建索引：可重新选择词嵌入模型，重置 pending 并重新入队后台处理。
 
     与首次上传共用同一处理链路，进度照常写回小说表；``ready``/``failed``/

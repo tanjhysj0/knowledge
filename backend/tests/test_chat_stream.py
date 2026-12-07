@@ -5,8 +5,9 @@ Verifies that the streaming endpoint emits clean SSE events with separate
 never contains raw think tags.
 """
 import json
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from app.api.v1 import chat as chat_module
 from app.api.v1.chat import chat_stream

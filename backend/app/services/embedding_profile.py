@@ -1,6 +1,7 @@
 """词嵌入配置应用服务：只管理配置，不修改索引或检索运行时。"""
 import uuid
 from datetime import datetime
+from typing import Any
 
 import httpx
 from sqlalchemy import select, update
@@ -117,6 +118,7 @@ async def _probe_embedding_model(
 
 
 def to_response(row: EmbeddingProfile) -> ModelProfileResponse:
+    """ORM 行 → 响应（不含 API Key）。"""
     return ModelProfileResponse(
         id=row.id,
         name=row.name,
@@ -131,6 +133,7 @@ def to_response(row: EmbeddingProfile) -> ModelProfileResponse:
 
 
 async def list_profile_rows(db: AsyncSession) -> list[EmbeddingProfile]:
+    """全量词嵌入配置：默认排最前，其余按创建时间升序。"""
     result = await db.execute(
         select(EmbeddingProfile).order_by(
             EmbeddingProfile.is_default.desc(), EmbeddingProfile.created_at.asc()
@@ -140,6 +143,7 @@ async def list_profile_rows(db: AsyncSession) -> list[EmbeddingProfile]:
 
 
 async def list_profiles(db: AsyncSession) -> list[ModelProfileResponse]:
+    """列表返回词嵌入配置（不含 API Key）。"""
     return [to_response(row) for row in await list_profile_rows(db)]
 
 
@@ -178,7 +182,7 @@ async def probe_profile_dimension(db: AsyncSession, profile_id: str) -> int:
 
 async def build_index_provider(
     db: AsyncSession, row: EmbeddingProfile, *, dim: int
-):
+) -> Any:
     """按配置构造一次性的远端 embedding provider（索引重建专用）。
 
     不复用 :func:`app.services.embedding.get_embedding_provider` 的全局单例：
@@ -195,9 +199,10 @@ async def build_index_provider(
     )
 
 
-async def create_profile(
+async def create_profile(  # noqa: C901, PLR0912  # 校验/探测/密钥/DB 事务耦合，拆分易改变异常路径
     db: AsyncSession, payload: ModelProfileCreate, *, validate: bool = True
 ) -> ModelProfileResponse:
+    """创建词嵌入配置，保存前可选真实探测模型可用性。"""
     name = (payload.name or "").strip()
     base_url = (payload.base_url or "").strip()
     model = normalize_model(payload.model)
@@ -267,13 +272,14 @@ async def create_profile(
     return to_response(row)
 
 
-async def update_profile(
+async def update_profile(  # noqa: C901, PLR0912  # 多字段校验与探测/密钥写入耦合，拆分易改变异常路径
     db: AsyncSession,
     profile_id: str,
     payload: ModelProfileUpdate,
     *,
     validate: bool = True,
 ) -> ModelProfileResponse:
+    """更新词嵌入配置，连接参数变化时可选重新探测。"""
     row = await _get_row(db, profile_id)
     if row is None:
         raise ModelProfileNotFoundError(f"词嵌入配置 {profile_id} 不存在")
@@ -343,6 +349,7 @@ async def update_profile(
 
 
 async def delete_profile(db: AsyncSession, profile_id: str) -> None:
+    """删除词嵌入配置，默认配置存在其它记录时拒绝。"""
     row = await _get_row(db, profile_id)
     if row is None:
         raise ModelProfileNotFoundError(f"词嵌入配置 {profile_id} 不存在")
@@ -363,6 +370,7 @@ async def delete_profile(db: AsyncSession, profile_id: str) -> None:
 async def set_default_profile(
     db: AsyncSession, profile_id: str
 ) -> ModelProfileResponse:
+    """设指定词嵌入配置为默认（先降级既有默认）。"""
     row = await _get_row(db, profile_id)
     if row is None:
         raise ModelProfileNotFoundError(f"词嵌入配置 {profile_id} 不存在")
@@ -390,9 +398,10 @@ async def _demote_defaults(db: AsyncSession) -> None:
     )
 
 
-async def list_remote_models(
+async def list_remote_models(  # noqa: C901, PLR0912  # 多服务商策略分支与密钥解析耦合，拆分易改变异常路径
     db: AsyncSession, payload: ModelProfileListModelsRequest
 ) -> list[str]:
+    """按服务商策略拉取可用的向量模型列表。"""
     base_url = (payload.base_url or "").strip().rstrip("/")
     if not base_url:
         raise ModelProfileInvalidInputError("Base URL 不能为空")

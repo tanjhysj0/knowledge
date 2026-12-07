@@ -12,10 +12,10 @@ from unittest.mock import patch
 import pytest
 
 from app.models.graph import GraphEntity, GraphRelation
+from app.services.retrieval import RetrievalHit
 from app.services.retrieval.fusion import rrf_fusion
 from app.services.retrieval.graph import GraphRetriever
 from app.services.retrieval.planner import QueryPlan
-from app.services.retrieval import RetrievalHit
 
 
 def _entity(name, doc=1, chunk=0, content="c0"):
@@ -24,7 +24,7 @@ def _entity(name, doc=1, chunk=0, content="c0"):
     )
 
 
-def _rel(subject, relation, obj, doc=1, chunk=0, content="c0"):
+def _rel(subject, relation, obj, doc=1, chunk=0, content="c0"):  # noqa: PLR0917  测试工厂参数集中
     return GraphRelation(
         document_id=doc, subject=subject, relation=relation, object=obj,
         chunk_index=chunk, content=content,

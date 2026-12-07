@@ -1,6 +1,8 @@
 """Unit tests for DocumentParser."""
+from unittest.mock import MagicMock, mock_open, patch
+
 import pytest
-from unittest.mock import mock_open, patch, MagicMock
+
 from app.services.parser import DocumentParser
 
 

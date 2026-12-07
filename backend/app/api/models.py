@@ -20,9 +20,9 @@ from app.models.schemas import (
 from app.services import model_profile as profile_service
 from app.services.llm import reset_providers
 from app.services.model_profile import (
+    ModelListUnavailableError,
     ModelProfileDefaultConflictError,
     ModelProfileInvalidInputError,
-    ModelListUnavailableError,
     ModelProfileNotFoundError,
     ModelProfileSecretError,
 )

@@ -129,7 +129,7 @@ def _stub_init_db(monkeypatch) -> None:
         ("embedding_model", "other-model", "embedding_model"),
     ],
 )
-async def test_manifest_environment_mismatch_blocks_delete_and_reuse(
+async def test_manifest_environment_mismatch_blocks_delete_and_reuse(  # noqa: PLR0917  参数化测试入参多
     tmp_path, monkeypatch, reset, field, value, message
 ):
     """数据库或 embedding 环境变化时，不得删除或复用旧 manifest。"""

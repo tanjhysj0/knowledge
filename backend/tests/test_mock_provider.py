@@ -24,7 +24,10 @@ def _make_request(headers):
     """
     from starlette.requests import Request
 
-    raw_headers = [(name.lower().encode(), value.lower().encode()) for name, value in headers.items()]
+    raw_headers = [
+        (name.lower().encode(), value.lower().encode())
+        for name, value in headers.items()
+    ]
     scope = {
         "type": "http",
         "method": "POST",

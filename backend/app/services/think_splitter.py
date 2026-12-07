@@ -18,10 +18,11 @@ class ThinkSplitter:
     """Stateful splitter that separates <think>...</think> regions from the rest."""
 
     def __init__(self) -> None:
+        """初始化分割器的缓冲区与状态。"""
         self._buffer: str = ""
         self._in_thinking: bool = False
 
-    def feed(self, chunk: str) -> List[Segment]:
+    def feed(self, chunk: str) -> List[Segment]:  # noqa: C901, PLR0912  # 标签跨块分割的状态机，分支拆分易改变语义
         """Feed a chunk of text and return any complete segments."""
         if not chunk:
             return []

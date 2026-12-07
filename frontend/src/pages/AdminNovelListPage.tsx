@@ -48,6 +48,7 @@ function StatusBadge({ doc }: { doc: Document }) {
 }
 
 /** 小说分页列表：封面缩略图 | 小说名 | 大小 | 上传时间 | 编辑/删除。 */
+// eslint-disable-next-line max-lines-per-function -- 列表 + 重建索引弹窗集中于此，弹窗抽组件见后续任务
 function NovelList({ onEdit }: { onEdit: (doc: Document) => void }) {
   const [documents, setDocuments] = useState<Document[]>([]);
   const [total, setTotal] = useState(0);
@@ -405,6 +406,7 @@ function NovelList({ onEdit }: { onEdit: (doc: Document) => void }) {
   );
 }
 
+/** 小说管理列表页：分页列表 + 新建入口，列表与重建索引弹窗内聚于 NovelList。 */
 export default function AdminNovelListPage() {
   const navigate = useNavigate();
 

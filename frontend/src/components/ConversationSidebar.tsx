@@ -13,6 +13,7 @@ interface ConversationSidebarProps {
   onDelete: (id: number) => void;
 }
 
+/** 会话侧栏子组件：纯展示会话列表，切换 / 删除通过回调交由父级处理。 */
 export default function ConversationSidebar({
   conversations,
   activeConvId,

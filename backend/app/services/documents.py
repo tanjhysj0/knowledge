@@ -115,7 +115,7 @@ async def _write_cover(document_id: int, content: bytes, ext: str) -> str:
     return f"covers/{document_id}.{ext}"
 
 
-async def upload_document(
+async def upload_document(  # noqa: PLR0913  # 由路由依赖注入按关键字传参，合并参数会破坏调用约定
     *,
     filename: str,
     file_ext: str,
@@ -308,8 +308,10 @@ async def _insert_vectors(
 
 
 async def _save_document_text(document_id: int, text_content: str) -> None:
-    """解析后的全文写入 PG ``document_texts``（#71）；异常翻译为
-    :class:`DocumentStoreError`。"""
+    """解析后的全文写入 PG ``document_texts``（#71）；异常翻译为.
+
+    :class:`DocumentStoreError`。
+    """
     vector_store = VectorStoreService()
     loop = asyncio.get_running_loop()
     try:

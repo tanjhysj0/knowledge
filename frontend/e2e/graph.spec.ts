@@ -94,7 +94,22 @@ async function fetchTriples(documentId: number): Promise<Triple[]> {
   }
 }
 
-function parseSseEvents(body: string): { event: string; data: any }[] {
+/** 检索命中项（evidence / done 事件中各路策略的统一形状）。 */
+interface GraphHit {
+  strategy: string;
+  chunk_index: number;
+  content: string;
+}
+/** evidence 事件负载。 */
+interface EvidencePayload {
+  hits: GraphHit[];
+}
+/** done 事件负载（结构化 evidence 数组）。 */
+interface DonePayload {
+  evidence: GraphHit[];
+}
+
+function parseSseEvents(body: string): { event: string; data: unknown }[] {
   return body
     .trim()
     .split(/\r?\n\r?\n/)
@@ -259,7 +274,7 @@ cleanupTest.describe('GraphRAG 图谱构建 - E2E (#80)', () => {
     // evidence 事件携带 graph 命中：唯一一条（图专属三元组），源引用回填。
     const evidence = events.find((e) => e.event === 'evidence')?.data;
     expect(evidence).toBeTruthy();
-    const graphHits = (evidence.hits as any[]).filter((h) => h.strategy === 'graph');
+    const graphHits = (evidence as EvidencePayload).hits.filter((h) => h.strategy === 'graph');
     expect(graphHits.length).toBe(1);
     expect(graphHits[0].chunk_index).toBe(99);
     expect(graphHits[0].content).toContain('王五');
@@ -267,7 +282,7 @@ cleanupTest.describe('GraphRAG 图谱构建 - E2E (#80)', () => {
     // done 事件结构化证据同样携带 graph 命中（与 evidence 一致）。
     const done = events[events.length - 1];
     expect(done.event).toBe('done');
-    const doneGraph = (done.data.evidence as any[]).filter((h) => h.strategy === 'graph');
+    const doneGraph = (done.data as DonePayload).evidence.filter((h) => h.strategy === 'graph');
     expect(doneGraph.length).toBe(1);
   });
 });

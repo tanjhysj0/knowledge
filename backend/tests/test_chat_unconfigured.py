@@ -11,7 +11,6 @@ from app.main import app
 from app.models.schemas import ChatRequest
 from app.services.rag import RAGService
 
-
 client = TestClient(app)
 
 

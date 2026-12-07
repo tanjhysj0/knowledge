@@ -1,0 +1,60 @@
+[tool.ruff]
+# 仅用于 lint 检查，不做格式化，避免一次性改动过大。
+line-length = 100
+target-version = "py311"
+# 排除虚拟环境、上传文件、评测产物与测试报告等非源码目录。
+exclude = [
+    ".venv-eval",
+    "uploads",
+    "eval_work",
+    "eval-results",
+    "test-results",
+]
+
+[tool.ruff.lint]
+# 严格档：语法 + 未使用 + 导入 + 行长度 + 命名 + docstring + 类型注解
+# + 未使用参数 + 复杂度/规模度量。
+select = [
+    "E4",      # 导入相关语法错误
+    "E7",      # 语句层语法错误
+    "E9",      # 运行时语法错误
+    "E501",    # 行长度超限
+    "F",       # pyflakes：未定义/未使用
+    "I",       # 导入排序
+    "N",       # pep8-naming：类/函数/变量命名
+    "D",       # pydocstyle：docstring 缺失与格式
+    "ANN",     # 类型注解完整性
+    "ARG",     # 未使用参数
+    "C901",    # 圈复杂度
+    "PLR0911", # 返回语句过多
+    "PLR0912", # 分支过多
+    "PLR0913", # 参数过多
+    "PLR0915", # 语句过多（函数过长）
+    "PLR0917", # 位置参数过多
+]
+ignore = [
+    "D203",    # 与 D211 互斥，保留“类前无空行”风格
+    "D213",    # 与 D212 互斥，保留“摘要首行”风格
+    "D400",    # pydocstyle 不识别中文全角句号“。”，项目 docstring 为中文，整体放行
+    "D415",    # 同上：句末标点检查与中文标点不兼容
+    "ANN401",  # 允许显式 Any（对接外部 SDK/JSON）
+    "ARG002",  # 未使用的具名参数常用于接口兼容/回调签名
+]
+
+[tool.ruff.lint.mccabe]
+# 函数圈复杂度上限。
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+# 函数规模度量上限。
+max-args = 6
+max-positional-args = 5
+max-statements = 60
+max-branches = 15
+max-returns = 6
+
+[tool.ruff.lint.per-file-ignores]
+# 测试与脚本不强制 docstring/类型注解（pytest fixture 参数也需保留）。
+"tests/**/*" = ["D", "ANN", "ARG"]
+"scripts/**/*" = ["D", "ANN"]
+"eval/**/*" = ["D", "ANN"]

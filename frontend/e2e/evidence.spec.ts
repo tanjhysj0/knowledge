@@ -50,7 +50,20 @@ async function pollReady(filename: string, timeoutMs = 90_000): Promise<DocStatu
   throw new Error(`文档 ${filename} 未在 ${timeoutMs}ms 内 ready`);
 }
 
-function parseSseEvents(body: string): { event: string; data: any }[] {
+/** evidence 事件负载（证据包摘要）。 */
+interface EvidencePayload {
+  hits: unknown[];
+  sufficient: boolean;
+  iterations: number;
+  note: string;
+}
+/** done 事件负载（向下兼容：sources 仍是数组，另带结构化 evidence）。 */
+interface DonePayload {
+  sources: unknown[];
+  evidence: Array<{ document_id: number; chunk_index: number; strategy: string }>;
+}
+
+function parseSseEvents(body: string): { event: string; data: unknown }[] {
   return body
     .trim()
     .split(/\r?\n\r?\n/)
@@ -124,7 +137,7 @@ cleanupTest.describe('Evidence 事件契约 - E2E (#66)', () => {
     const firstMessageIndex = events.findIndex((e) => e.event === 'message');
     if (firstMessageIndex >= 0) expect(evidenceIndex).toBeLessThan(firstMessageIndex);
 
-    const evidence = events[evidenceIndex].data;
+    const evidence = events[evidenceIndex].data as EvidencePayload;
     expect(Array.isArray(evidence.hits)).toBeTruthy();
     expect(typeof evidence.sufficient).toBe('boolean');
     expect(typeof evidence.iterations).toBe('number');
@@ -136,9 +149,10 @@ cleanupTest.describe('Evidence 事件契约 - E2E (#66)', () => {
     // 2. done 事件扩展结构化 evidence 字段（向下兼容：sources 仍是数组）。
     const done = events[events.length - 1];
     expect(done.event).toBe('done');
-    expect(Array.isArray(done.data.sources)).toBeTruthy();
-    expect(Array.isArray(done.data.evidence)).toBeTruthy();
-    for (const item of done.data.evidence) {
+    const doneData = done.data as DonePayload;
+    expect(Array.isArray(doneData.sources)).toBeTruthy();
+    expect(Array.isArray(doneData.evidence)).toBeTruthy();
+    for (const item of doneData.evidence) {
       expect(item).toHaveProperty('document_id');
       expect(item).toHaveProperty('chunk_index');
       expect(item).toHaveProperty('strategy');
@@ -180,7 +194,8 @@ cleanupTest.describe('Evidence 事件契约 - E2E (#66)', () => {
     const insufficientEvents = parseSseEvents(insufficientText);
     const insufficientEvidence = insufficientEvents.find((e) => e.event === 'evidence');
     expect(insufficientEvidence).toBeTruthy();
-    expect(insufficientEvidence!.data.sufficient).toBe(false);
-    expect(insufficientEvidence!.data.note.length).toBeGreaterThan(0);
+    const insufficientPayload = insufficientEvidence!.data as EvidencePayload;
+    expect(insufficientPayload.sufficient).toBe(false);
+    expect(insufficientPayload.note.length).toBeGreaterThan(0);
   });
 });

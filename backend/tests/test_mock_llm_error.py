@@ -3,7 +3,6 @@ import pytest
 
 from app.services.llm import get_llm_provider
 from app.services.mock_llm import (
-    E2E_MOCK_LLM_ERROR_HEADER,
     MOCK_LLM_ERROR_MESSAGE,
     MockLLMProvider,
 )

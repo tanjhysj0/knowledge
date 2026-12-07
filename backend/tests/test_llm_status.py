@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services.runtime_config import RuntimeModelConfig
 
-
 client = TestClient(app)
 
 
@@ -16,7 +15,10 @@ def _patch_runtime_model(monkeypatch, **fields):
     """Patch ``app.services.llm`` 与 ``app.api.llm_status`` 的
     ``get_runtime_model``，让端点与 preflight 读到同一份假运行时配置。"""
     instance = RuntimeModelConfig(**fields)
-    factory = lambda: instance
+
+    def factory():
+        return instance
+
     monkeypatch.setattr("app.services.llm.get_runtime_model", factory)
     monkeypatch.setattr("app.api.llm_status.get_runtime_model", factory)
     return instance

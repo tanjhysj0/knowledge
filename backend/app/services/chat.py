@@ -7,7 +7,7 @@
 import json
 import logging
 import time
-from typing import AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +16,7 @@ from starlette.requests import Request
 from app.core.perf import elapsed_ms
 from app.models.document import DOCUMENT_SOURCE_USER, ChatMessage, Document
 from app.services import conversations as conversation_service
-from app.services.conversations import ConversationNotFoundError, touch_conversation
+from app.services.conversations import touch_conversation
 from app.services.rag import RAGService
 from app.services.think_splitter import ThinkSplitter
 
@@ -98,14 +98,14 @@ async def _ensure_conversation(db: AsyncSession, conversation_id: int) -> None:
     await conversation_service.get_conversation(db, conversation_id)
 
 
-def _is_evidence_pack(value) -> bool:
+def _is_evidence_pack(value: Any) -> bool:
     """#66：value 是否为真实 EvidencePack（mock 场景下 MagicMock 应被排除）。"""
     from app.services.retrieval.evidence import EvidencePack
 
     return isinstance(value, EvidencePack)
 
 
-def _evidence_detail(evidence_pack) -> List[Dict]:
+def _evidence_detail(evidence_pack: Any) -> List[Dict]:
     """#66：done 事件的结构化证据（doc_id/chapter/score/strategy）。"""
     if not _is_evidence_pack(evidence_pack):
         return []
@@ -121,7 +121,7 @@ def _evidence_detail(evidence_pack) -> List[Dict]:
     ]
 
 
-async def ask(
+async def ask(  # noqa: PLR0917  # 由路由依赖注入按位置传参，改为 keyword-only 会破坏调用约定
     question: str,
     document_ids: List[int],
     conversation_id: int,
@@ -177,8 +177,9 @@ async def ask(
             messages=[{"role": "user", "content": rag_service._build_external_prompt(question)}]
         )
     else:
+        prompt = rag_service._build_rag_prompt(question, search_results)
         answer_text = await rag_service._llm().chat(
-            messages=[{"role": "user", "content": rag_service._build_rag_prompt(question, search_results)}]
+            messages=[{"role": "user", "content": prompt}]
         )
     logger.info(
         "[perf] chat.llm_answer external=%s ms=%.1f",
@@ -209,7 +210,7 @@ async def ask(
     return {"answer": answer_text, "sources": sources}
 
 
-async def stream_answer(
+async def stream_answer(  # noqa: C901, PLR0917  # 流式生成器含 DB 事务，拆分易改变运行时行为
     question: str,
     document_ids: List[int],
     conversation_id: int,

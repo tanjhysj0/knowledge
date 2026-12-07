@@ -1,20 +1,29 @@
-from pydantic import BaseModel, ConfigDict, Field
+"""Pydantic 请求 / 响应 schema 定义。"""
+
 from datetime import datetime
 from typing import Literal, Optional
 
+from pydantic import BaseModel, ConfigDict, Field
+
 
 class DocumentBase(BaseModel):
+    """文档 schema 基类：文件名 / 类型 / 大小。"""
+
     filename: str
     file_type: str
     size: int
 
 
 class DocumentCreate(DocumentBase):
+    """文档创建 schema：落库时的文件路径与分块数。"""
+
     file_path: str
     chunk_count: int = 0
 
 
 class DocumentResponse(DocumentBase):
+    """文档响应 schema：含处理状态 / 进度 / 封面等扩展字段。"""
+
     id: int
     file_path: str
     chunk_count: int
@@ -46,16 +55,20 @@ class DocumentReindexRequest(BaseModel):
 
 
 class ChatMessageBase(BaseModel):
+    """聊天消息 schema 基类：角色 / 内容 / 关联文档。"""
+
     role: str
     content: str
     document_ids: Optional[str] = None
 
 
 class ChatMessageCreate(ChatMessageBase):
-    pass
+    """聊天消息创建 schema。"""
 
 
 class ChatMessageResponse(ChatMessageBase):
+    """聊天消息响应 schema：含 id 与时间戳。"""
+
     id: int
     created_at: datetime
 
@@ -63,6 +76,8 @@ class ChatMessageResponse(ChatMessageBase):
 
 
 class ChatRequest(BaseModel):
+    """聊天请求 schema：消息 / 文档范围 / 会话 id。"""
+
     message: str
     document_ids: list[int] = []
     # #36：会话上下文隔离 - 不传 conversation_id 会被 Pydantic 拒绝 (422)，
@@ -72,6 +87,8 @@ class ChatRequest(BaseModel):
 
 
 class ChatResponse(BaseModel):
+    """聊天响应 schema：答案文本与来源列表。"""
+
     message: str
     sources: list[str] = []
 
@@ -122,11 +139,15 @@ class ConversationResponse(ConversationBase):
 
 
 class PaginationParams(BaseModel):
+    """分页查询参数 schema。"""
+
     page: int = 1
     page_size: int = 10
 
 
 class PaginatedDocumentsResponse(BaseModel):
+    """分页文档列表响应 schema。"""
+
     items: list[DocumentResponse]
     total: int
     page: int

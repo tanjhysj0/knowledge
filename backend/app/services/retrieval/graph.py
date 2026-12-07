@@ -10,7 +10,7 @@
 整体问答）。
 """
 import asyncio
-from typing import List, Optional, Set
+from typing import Any, List, Optional, Set
 
 from sqlalchemy import or_, select
 
@@ -32,7 +32,8 @@ class GraphRetriever:
     # #79：settings 开关字段名自描述（装配层按类属性过滤，无独立映射表）。
     switch = "retrieval_graph_enabled"
 
-    def __init__(self, session_factory=None):
+    def __init__(self, session_factory: Optional[Any] = None) -> None:
+        """注入 session 工厂（默认走应用全局工厂）。"""
         self._session_factory = session_factory or get_session_maker()
 
     def decorate_query(self, query: str, plan: QueryPlan) -> str:
@@ -47,6 +48,7 @@ class GraphRetriever:
         document_ids: Optional[List[int]] = None,
         top_k: int = 5,
     ) -> List[RetrievalHit]:
+        """按分词 token 匹配图谱实体，返回一跳邻居回溯的文本块命中。"""
         if not query or not query.strip():
             return []
         loop = asyncio.get_running_loop()
@@ -88,7 +90,9 @@ class GraphRetriever:
         return _relations_to_hits(relations, top_k)
 
 
-def _relations_to_hits(relations, top_k: int) -> List[RetrievalHit]:
+def _relations_to_hits(
+    relations: List[GraphRelation], top_k: int
+) -> List[RetrievalHit]:
     """关系行 → 检索命中（多实体回溯同一文本块只保留一条）。
 
     subject/object 任一命中实体即代表该 chunk 与图谱相关；同一
