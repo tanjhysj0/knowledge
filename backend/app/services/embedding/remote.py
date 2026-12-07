@@ -34,7 +34,7 @@ class RemoteEmbeddingProvider:
     - HTTP 错误 / 连接失败抛 httpx 异常，由 dense/rag 的检索降级路径吞掉。
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0917  # 依赖注入参数，保持装配签名
         self,
         model_name: Optional[str] = None,
         dim: Optional[int] = None,

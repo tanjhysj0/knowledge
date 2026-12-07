@@ -27,7 +27,7 @@ def tokenize(text: str) -> List[str]:
     return [t for t in jieba.lcut(text.strip()) if t.strip()]
 
 
-def bm25_score(
+def bm25_score(  # noqa: PLR0917  # 保留测试与调用方的位置参数评分契约
     query_tokens: List[str],
     chunk_tokens: List[str],
     df: Dict[str, int],
@@ -90,7 +90,7 @@ class BM25Retriever:
         return df
 
     @staticmethod
-    def _score_chunks(
+    def _score_chunks(  # noqa: PLR0917  # 与评分函数保持既有位置参数传递方式
         query_tokens: List[str],
         chunks: List[Bm25Chunk],
         df: Dict[str, int],

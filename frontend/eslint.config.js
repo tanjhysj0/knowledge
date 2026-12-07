@@ -27,12 +27,12 @@ export default tseslint.config(
       ...reactHooks.configs['recommended-latest'].rules,
       'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
 
-      // 规模度量
-      'max-lines': ['warn', { max: 500, skipBlankLines: true, skipComments: true }],
-      'max-lines-per-function': ['warn', { max: 80, skipBlankLines: true, skipComments: true }],
-      'max-params': ['warn', 5],
-      'max-depth': ['warn', 4],
-      'complexity': ['warn', 15],
+      // 规模度量（偏严格，error 级真正约束）
+      'max-lines': ['error', { max: 400, skipBlankLines: true, skipComments: true }],
+      'max-lines-per-function': ['error', { max: 60, skipBlankLines: true, skipComments: true }],
+      'max-params': ['error', 4],
+      'max-depth': ['error', 3],
+      'complexity': ['error', 10],
       'max-len': [
         'warn',
         {

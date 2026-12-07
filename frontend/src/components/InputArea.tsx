@@ -16,6 +16,32 @@ interface InputAreaProps {
   blocked?: boolean;
 }
 
+/** 按会话和索引状态计算输入框提示。 */
+function getInputPlaceholder(blocked: boolean, activeConvId: number | null): string {
+  if (blocked) return '请先在小说管理中重建索引后再对话';
+  if (activeConvId === null) return '从首页选择一本小说开始讨论';
+  return '输入问题... (Enter 发送，Shift+Enter 换行)';
+}
+
+/** 输入框禁用条件。 */
+function isInputDisabled(
+  isLoading: boolean,
+  activeConvId: number | null,
+  blocked: boolean
+): boolean {
+  return isLoading || activeConvId === null || blocked;
+}
+
+/** 发送按钮禁用条件，保持空消息检查在会话检查之前。 */
+function isSendDisabled(
+  input: string,
+  isLoading: boolean,
+  activeConvId: number | null,
+  blocked: boolean
+): boolean {
+  return isLoading || !input.trim() || activeConvId === null || blocked;
+}
+
 /** 输入区子组件：textarea 自适应高度，Enter 发送 / Shift+Enter 换行。 */
 export default function InputArea({
   input,
@@ -28,7 +54,7 @@ export default function InputArea({
 }: InputAreaProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Auto-resize textarea
+  // 根据输入内容自适应高度
   useEffect(() => {
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
@@ -57,19 +83,13 @@ export default function InputArea({
           value={input}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={
-            blocked
-              ? '请先在小说管理中重建索引后再对话'
-              : activeConvId === null
-                ? '从首页选择一本小说开始讨论'
-                : '输入问题... (Enter 发送，Shift+Enter 换行)'
-          }
+          placeholder={getInputPlaceholder(blocked, activeConvId)}
           rows={1}
-          disabled={isLoading || activeConvId === null || blocked}
+          disabled={isInputDisabled(isLoading, activeConvId, blocked)}
         />
         <button
           onClick={onSend}
-          disabled={isLoading || !input.trim() || activeConvId === null || blocked}
+          disabled={isSendDisabled(input, isLoading, activeConvId, blocked)}
         >
           {isLoading ? '发送中...' : '发送'}
         </button>

@@ -6,6 +6,7 @@ import { getDisplayTitle } from '../utils/format';
 import { useConversations } from '../hooks/useConversations';
 import { useChatStream } from '../hooks/useChatStream';
 import { useLLMBanner } from '../hooks/useLLMBanner';
+import type { LLMBannerState } from '../hooks/useLLMBanner';
 import ConversationSidebar from '../components/ConversationSidebar';
 import MessageList from '../components/MessageList';
 import InputArea from '../components/InputArea';
@@ -16,6 +17,68 @@ function parseFocusedDocId(param: string | null): number | null {
   if (param === null) return null;
   const id = Number(param);
   return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+interface ChatBannersProps {
+  llmBanner: LLMBannerState | null;
+  llmBannerDismissed: boolean;
+  dismissBanner: () => void;
+  embeddingBlocked: boolean;
+}
+
+/** 输入区上方的 LLM 异常与索引缺失提示。 */
+function ChatBanners({
+  llmBanner,
+  llmBannerDismissed,
+  dismissBanner,
+  embeddingBlocked,
+}: ChatBannersProps) {
+  return (
+    <>
+      {llmBanner && !llmBannerDismissed && (
+        <div className="llm-error-banner" data-testid="llm-error-banner" role="alert">
+          <span className="llm-error-banner-text">{llmBanner.message}</span>
+          {llmBanner.showSettingsLink && (
+            <Link
+              to="/settings"
+              className="llm-error-banner-link"
+              data-testid="llm-error-banner-link"
+            >
+              去设置
+            </Link>
+          )}
+          <button
+            type="button"
+            className="llm-error-banner-close"
+            data-testid="llm-error-banner-close"
+            aria-label="关闭"
+            onClick={dismissBanner}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {embeddingBlocked && (
+        <div
+          className="llm-error-banner"
+          data-testid="embedding-not-ready-banner"
+          role="alert"
+        >
+          <span className="llm-error-banner-text">
+            该小说尚未记录词嵌入模型，请先在小说管理中重建索引后再对话。
+          </span>
+          <Link
+            to="/admin"
+            className="llm-error-banner-link"
+            data-testid="embedding-not-ready-link"
+          >
+            去小说管理
+          </Link>
+        </div>
+      )}
+    </>
+  );
 }
 
 /** 聊天页：编排会话域、流式发送与 LLM banner 三个 hook，组合侧栏 / 消息列表 / 输入区。 */
@@ -134,50 +197,13 @@ export default function ChatPage() {
           endRef={messagesEndRef}
         />
 
-        {/* #45 LLM 不可用 / 运行时失败的顶部红字 banner */}
-        {llmBanner && !llmBannerDismissed && (
-          <div className="llm-error-banner" data-testid="llm-error-banner" role="alert">
-            <span className="llm-error-banner-text">{llmBanner.message}</span>
-            {llmBanner.showSettingsLink && (
-              <Link
-                to="/settings"
-                className="llm-error-banner-link"
-                data-testid="llm-error-banner-link"
-              >
-                去设置
-              </Link>
-            )}
-            <button
-              type="button"
-              className="llm-error-banner-close"
-              data-testid="llm-error-banner-close"
-              aria-label="关闭"
-              onClick={dismissBanner}
-            >
-              ×
-            </button>
-          </div>
-        )}
-
-        {/* 小说未记录词嵌入模型：阻止对话，引导到小说管理重建索引 */}
-        {embeddingBlocked && (
-          <div
-            className="llm-error-banner"
-            data-testid="embedding-not-ready-banner"
-            role="alert"
-          >
-            <span className="llm-error-banner-text">
-              该小说尚未记录词嵌入模型，请先在小说管理中重建索引后再对话。
-            </span>
-            <Link
-              to="/admin"
-              className="llm-error-banner-link"
-              data-testid="embedding-not-ready-link"
-            >
-              去小说管理
-            </Link>
-          </div>
-        )}
+        {/* LLM 异常与索引缺失提示保持原来的位置和顺序。 */}
+        <ChatBanners
+          llmBanner={llmBanner}
+          llmBannerDismissed={llmBannerDismissed}
+          dismissBanner={dismissBanner}
+          embeddingBlocked={embeddingBlocked}
+        />
 
         {/* #61：输入区抽为子组件（自适应高度 / 快捷键 / 上下文指示） */}
         <InputArea

@@ -21,6 +21,28 @@ interface MessageListProps {
   endRef: RefObject<HTMLDivElement>;
 }
 
+/** 无消息时按是否已选择会话展示不同引导。 */
+function EmptyState({ activeConvId }: { activeConvId: number | null }) {
+  return (
+    <div className="empty-state">
+      {activeConvId === null ? (
+        <>
+          <p>还没有会话</p>
+          <small>从首页选择一本小说开始讨论，会话将自动创建并绑定该小说</small>
+          <Link to="/" className="empty-state-link" data-testid="empty-shelf-link">
+            去书架选小说
+          </Link>
+        </>
+      ) : (
+        <>
+          <p>开始对话吧！</p>
+          <small>基于这本小说提问，AI 会结合原文内容回答</small>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** 消息列表子组件：空态引导、消息循环、typing 指示器与错误提示。 */
 export default function MessageList({
   messages,
@@ -35,24 +57,7 @@ export default function MessageList({
 }: MessageListProps) {
   return (
     <div className="messages">
-      {messages.length === 0 && (
-        <div className="empty-state">
-          {activeConvId === null ? (
-            <>
-              <p>还没有会话</p>
-              <small>从首页选择一本小说开始讨论，会话将自动创建并绑定该小说</small>
-              <Link to="/" className="empty-state-link" data-testid="empty-shelf-link">
-                去书架选小说
-              </Link>
-            </>
-          ) : (
-            <>
-              <p>开始对话吧！</p>
-              <small>基于这本小说提问，AI 会结合原文内容回答</small>
-            </>
-          )}
-        </div>
-      )}
+      {messages.length === 0 && <EmptyState activeConvId={activeConvId} />}
 
       {messages.map((msg) => (
         <MessageItem

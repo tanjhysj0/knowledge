@@ -96,6 +96,17 @@ class RAGService:
 
 Please answer this question based on your general knowledge."""
 
+    @staticmethod
+    def _embed_query(question: str) -> List[List[float]]:
+        """生成查询向量；provider 不可用或 mock 场景按原约定返回空列表。"""
+        try:
+            provider = get_embedding_provider()
+            if getattr(provider, "is_mock", False) is True:
+                return []
+            return provider.embed_texts([question])
+        except Exception:  # noqa: BLE001 — embedding 不可用时静默回退 external
+            return []
+
     def _search_chunks(
         self,
         question: str,
@@ -118,17 +129,9 @@ Please answer this question based on your general knowledge."""
             # 没有指定文档时仍然检索（按 query 拉 top-k），由调用方决定是否使用
             pass
 
-        try:
-            provider = get_embedding_provider()
-            # mock provider 短路：避免零向量在 COSINE 检索下触发误命中。
-            # 用严格 ``is True`` 判断，避免 ``MagicMock().is_mock`` 返回
-            # 另一个 ``MagicMock``（真值）在单测里误命中短路。
-            if getattr(provider, "is_mock", False) is True:
-                return []
-            query_vectors = provider.embed_texts([question])
-        except Exception:  # noqa: BLE001 — embedding 不可用时静默回退 external
-            return []
-
+        # mock provider 短路：避免零向量在 COSINE 检索下触发误命中。
+        # 严格 ``is True`` 判断在 _embed_query 中保留，避免 MagicMock 真值误短路。
+        query_vectors = self._embed_query(question)
         if not query_vectors:
             return []
 
@@ -178,7 +181,7 @@ Please answer this question based on your general knowledge."""
             sources.append(f"doc_{doc_id}")
         return sources
 
-    async def retrieve_evidence(
+    async def retrieve_evidence(  # noqa: PLR0917  # 保留既有位置参数调用契约
         self,
         question: str,
         document_ids: List[int],
@@ -224,7 +227,7 @@ Please answer this question based on your general knowledge."""
             "distance": hit.score,
         }
 
-    async def aretrieve(
+    async def aretrieve(  # noqa: PLR0917  # 调用方与测试使用位置参数透传
         self,
         question: str,
         document_ids: List[int],

@@ -8,43 +8,34 @@ import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { documentApi, embeddingProfilesApi } from '../services/api';
 import type { Document, ModelProfile } from '../types';
-import CoverImage from '../components/CoverImage';
-import { formatDate, formatFileSize, getDisplayTitle } from '../utils/format';
+import NovelListItem from '../components/NovelListItem';
+import { getDisplayTitle } from '../utils/format';
 
 const PAGE_SIZE = 10;
 
-/** #64：处理状态 → 中文标签与徽标样式（排队中/处理中/就绪/失败）。 */
-const STATUS_LABELS: Record<Document['status'], string> = {
-  pending: '排队中',
-  processing: '处理中',
-  ready: '就绪',
-  failed: '失败',
-};
-
-/** 列表行封面缩略图：有封面显示 img，无封面显示默认封面图（#53）。 */
-function CoverThumb({ doc }: { doc: Document }) {
-  return (
-    <CoverImage
-      path={doc.cover_image_path}
-      imgClassName="doc-item-cover"
-      defaultClassName="doc-item-cover"
-      alt={`${getDisplayTitle(doc)} 封面`}
-    />
-  );
+/** 计算重建时默认选中的词嵌入配置。 */
+function resolveRebuildProfileId(doc: Document, profiles: ModelProfile[]): string {
+  const currentId = doc.embedding_profile_id ?? '';
+  const stillExists = currentId !== '' && profiles.some((profile) => profile.id === currentId);
+  if (stillExists) return currentId;
+  const fallback = profiles.find((profile) => profile.is_default) ?? profiles[0];
+  return fallback?.id ?? '';
 }
 
-/** #64：处理状态徽标；processing 附进度百分比（进度条另在行内展示）。 */
-function StatusBadge({ doc }: { doc: Document }) {
-  const percent = doc.status === 'processing' ? ` ${doc.progress ?? 0}%` : '';
-  return (
-    <span
-      className={`doc-status doc-status-${doc.status}`}
-      data-testid="doc-status-badge"
-    >
-      {STATUS_LABELS[doc.status] ?? doc.status}
-      {percent}
-    </span>
-  );
+/** 计算重建弹窗提示；无提示时返回 null。 */
+function resolveRebuildHint(doc: Document, profiles: ModelProfile[]): string | null {
+  const currentId = doc.embedding_profile_id ?? '';
+  const stillExists = currentId !== '' && profiles.some((profile) => profile.id === currentId);
+  if (currentId && !stillExists) {
+    return (
+      `原模型 ${doc.embedding_model || ''} 的配置已删除，无法再用它重建；` +
+      '请选择下面仍存在的配置'
+    );
+  }
+  if (profiles.length === 0) {
+    return '暂无词嵌入配置，请先到「词嵌入设置」添加后再重建';
+  }
+  return null;
 }
 
 /** 小说分页列表：封面缩略图 | 小说名 | 大小 | 上传时间 | 编辑/删除。 */
@@ -142,20 +133,10 @@ function NovelList({ onEdit }: { onEdit: (doc: Document) => void }) {
     setRebuildError(null);
     setRebuildHint(null);
     const list = await loadProfiles();
-    const currentId = doc.embedding_profile_id ?? '';
-    const stillExists =
-      currentId !== '' && list.some((profile) => profile.id === currentId);
     // 当前配置仍在则默认选它；否则回退到默认配置（再退第一条）。
-    const fallback = list.find((profile) => profile.is_default) ?? list[0];
-    setRebuildProfileId(stillExists ? currentId : (fallback?.id ?? ''));
-    if (currentId && !stillExists) {
-      setRebuildHint(
-        `原模型 ${doc.embedding_model || ''} 的配置已删除，无法再用它重建；` +
-          '请选择下面仍存在的配置'
-      );
-    } else if (list.length === 0) {
-      setRebuildHint('暂无词嵌入配置，请先到「词嵌入设置」添加后再重建');
-    }
+    setRebuildProfileId(resolveRebuildProfileId(doc, list));
+    const hint = resolveRebuildHint(doc, list);
+    if (hint !== null) setRebuildHint(hint);
   };
 
   const closeRebuild = () => {
@@ -204,85 +185,17 @@ function NovelList({ onEdit }: { onEdit: (doc: Document) => void }) {
       )}
       {documents.length > 0 ? (
         <>
-          {documents.map((doc) => {
-            // 原配置已删除：仍展示历史模型名，但重建时不能再选它。
-            const profileMissing =
-              !!doc.embedding_profile_id &&
-              !availableProfiles.some(
-                (profile) => profile.id === doc.embedding_profile_id
-              );
-            return (
-              <div key={doc.id} className="doc-item" data-testid="novel-list-item">
-              <CoverThumb doc={doc} />
-              <div className="doc-item-info">
-                <div className="doc-item-name">
-                  {getDisplayTitle(doc)}
-                  <StatusBadge doc={doc} />
-                  {/* 当前索引使用的词嵌入模型：逐条记录，重建时可更换。 */}
-                  <span
-                    className={`doc-embedding-badge${
-                      profileMissing ? ' doc-embedding-badge-missing' : ''
-                    }`}
-                    data-testid="doc-embedding-model"
-                  >
-                    词嵌入 · {doc.embedding_model || '系统默认'}
-                    {profileMissing ? '（配置已删除）' : ''}
-                  </span>
-                </div>
-                <div className="doc-item-meta">
-                  <span>{formatFileSize(doc.size)}</span>
-                  <span>{formatDate(doc.created_at)}</span>
-                  <span>.{doc.file_type.toUpperCase()}</span>
-                </div>
-                {/* #64：processing 展示进度条与百分比，随轮询递增。 */}
-                {doc.status === 'processing' && (
-                  <div className="doc-item-progress" data-testid="doc-progress-bar">
-                    <div className="doc-progress-track">
-                      <div
-                        className="doc-progress-fill"
-                        data-testid="doc-progress-fill"
-                        style={{ width: `${doc.progress ?? 0}%` }}
-                      />
-                    </div>
-                    <span className="doc-progress-percent">{doc.progress ?? 0}%</span>
-                  </div>
-                )}
-                {doc.status === 'failed' && doc.error_message && (
-                  <div className="doc-item-error" data-testid="doc-error-message">
-                    {doc.error_message}
-                  </div>
-                )}
-              </div>
-              <div className="doc-item-actions">
-                {/* 重建索引：除处理中的小说外均可重建，可重新选择词嵌入模型。 */}
-                {doc.status !== 'processing' && (
-                  <button
-                    className="pagination-btn"
-                    data-testid="novel-reindex-btn"
-                    onClick={() => openRebuild(doc)}
-                  >
-                    重建索引
-                  </button>
-                )}
-                <button
-                  className="pagination-btn"
-                  data-testid="novel-edit-btn"
-                  onClick={() => onEdit(doc)}
-                >
-                  编辑
-                </button>
-                <button
-                  className="pagination-btn"
-                  style={{ color: '#f44336', borderColor: '#f44336' }}
-                  disabled={deletingId === doc.id}
-                  onClick={() => handleDelete(doc.id)}
-                >
-                  {deletingId === doc.id ? '删除中...' : '删除'}
-                </button>
-              </div>
-            </div>
-            );
-          })}
+          {documents.map((doc) => (
+            <NovelListItem
+              key={doc.id}
+              doc={doc}
+              availableProfiles={availableProfiles}
+              deletingId={deletingId}
+              onEdit={onEdit}
+              onOpenRebuild={openRebuild}
+              onDelete={handleDelete}
+            />
+          ))}
           {totalPages > 1 && (
             <div className="pagination">
               <button

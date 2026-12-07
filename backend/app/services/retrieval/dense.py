@@ -43,6 +43,20 @@ class DenseRetriever:
         # 同一请求内多个子查询复用同一计划（provider 构造涉及密钥解析）。
         self._plan_cache: Dict[Tuple[int, ...], QueryPlan] = {}
 
+    def _embed_query(
+        self, query: str, provider: Optional[EmbeddingProvider]
+    ) -> List[List[float]]:
+        """生成查询向量，保留 mock 短路与严格模式的异常行为。"""
+        try:
+            provider = provider or get_embedding_provider()
+            if getattr(provider, "is_mock", False) is True:
+                return []
+            return provider.embed_texts([query])
+        except Exception:  # noqa: BLE001 — 线上降级，评测严格上抛
+            if self.strict:
+                raise
+            return []
+
     def _search_sync(
         self,
         query: str,
@@ -53,18 +67,8 @@ class DenseRetriever:
         if not query or not query.strip():
             return []
 
-        try:
-            provider = provider or get_embedding_provider()
-            # mock provider 短路：零向量在 COSINE 检索下会误命中。
-            # 严格 ``is True`` 判断，避免 MagicMock 真值在单测里误短路。
-            if getattr(provider, "is_mock", False) is True:
-                return []
-            query_vectors = provider.embed_texts([query])
-        except Exception:  # noqa: BLE001 — 线上降级，评测严格上抛
-            if self.strict:
-                raise
-            return []
-
+        # mock 短路与严格模式异常处理集中在 _embed_query，保持原降级语义。
+        query_vectors = self._embed_query(query, provider)
         if not query_vectors:
             return []
 

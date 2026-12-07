@@ -36,6 +36,17 @@ function FormCoverPreview({
   );
 }
 
+/** 按原顺序校验小说表单，并返回第一条错误。 */
+function validateNovelSubmission(
+  trimmedTitle: string,
+  isEditing: boolean,
+  textFile: File | null
+): string | null {
+  if (!trimmedTitle) return '请输入小说名';
+  if (!isEditing && !textFile) return '请选择小说文本文件';
+  return null;
+}
+
 /** 小说编辑页：新建与编辑共用，路由驱动模式；保存成功返回管理列表。 */
 // 聚合页面：表单校验 + 上传进度 + 编辑预填集中于此，拆分见后续任务
 // eslint-disable-next-line max-lines-per-function, complexity
@@ -123,12 +134,9 @@ export default function NovelEditorPage() {
 
   const handleSubmit = async () => {
     const trimmedTitle = title.trim();
-    if (!trimmedTitle) {
-      setError('请输入小说名');
-      return;
-    }
-    if (!isEditing && !textFile) {
-      setError('请选择小说文本文件');
+    const validationError = validateNovelSubmission(trimmedTitle, isEditing, textFile);
+    if (validationError) {
+      setError(validationError);
       return;
     }
 

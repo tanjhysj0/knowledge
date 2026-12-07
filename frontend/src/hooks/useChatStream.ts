@@ -15,8 +15,103 @@ import type {
 import { chatApi, LLMUnavailableError } from '../services/api';
 import type { Conversation } from '../types';
 import { SSEParser } from '../utils/sseParser';
+import type { SSEEvent } from '../utils/sseParser';
 import { parseSources } from '../utils/chat';
 import type { ChatMessage } from './useConversations';
+
+interface StreamPayload {
+  content?: string;
+  sources?: string[];
+}
+
+interface StreamDraft {
+  content: string;
+  thinking?: string;
+}
+
+type SourcesRef = { current: string[] };
+
+/** 将单个流式事件合并到消息草稿，done 事件只更新来源引用。 */
+function applyStreamEvent(draft: StreamDraft, event: SSEEvent, sourcesRef: SourcesRef) {
+  const payload = event.data as StreamPayload | null;
+  if (event.event === 'done') {
+    const incoming = parseSources(payload);
+    if (incoming.length > 0) sourcesRef.current = incoming;
+    return;
+  }
+  if (event.event !== 'thinking' && event.event !== 'message') return;
+  const piece = payload?.content;
+  if (typeof piece !== 'string' || piece.length === 0) return;
+  if (event.event === 'thinking') {
+    draft.thinking = (draft.thinking || '') + piece;
+  } else {
+    draft.content += piece;
+  }
+}
+
+/** 保持非目标消息引用不变，仅归并本轮助手消息。 */
+function applyEventsToMessage(
+  message: ChatMessage,
+  events: SSEEvent[],
+  assistantId: number | null,
+  sourcesRef: SourcesRef
+) {
+  if (message.id !== assistantId) return message;
+  const draft: StreamDraft = { content: message.content, thinking: message.thinking };
+  for (const event of events) applyStreamEvent(draft, event, sourcesRef);
+  return {
+    ...message,
+    content: draft.content,
+    thinking: draft.thinking,
+    sources: sourcesRef.current,
+  };
+}
+
+/** 读取 parser.end() 中的有效正文或思考片段，其他事件返回 null。 */
+function getFinalContentPiece(event: SSEEvent): string | null {
+  if (event.event !== 'thinking' && event.event !== 'message') return null;
+  const payload = event.data as StreamPayload | null;
+  const piece = payload?.content;
+  if (typeof piece !== 'string' || piece.length === 0) return null;
+  return piece;
+}
+
+/** 逐个处理流结束时的正文事件，保持原有逐事件状态更新顺序。 */
+function appendFinalContent(
+  event: SSEEvent,
+  assistantId: number | null,
+  setMessages: Dispatch<SetStateAction<ChatMessage[]>>
+) {
+  const piece = getFinalContentPiece(event);
+  if (piece === null) return;
+  setMessages((prev) =>
+    prev.map((message) => {
+      if (message.id !== assistantId) return message;
+      if (event.event === 'thinking') {
+        return { ...message, thinking: (message.thinking || '') + piece };
+      }
+      return { ...message, content: message.content + piece };
+    })
+  );
+}
+
+/** 处理流结束时的 done 事件，仅在来源非空时更新消息。 */
+function updateFinalSources(
+  event: SSEEvent,
+  assistantId: number | null,
+  sourcesRef: SourcesRef,
+  setMessages: Dispatch<SetStateAction<ChatMessage[]>>
+) {
+  if (event.event !== 'done') return;
+  const incoming = parseSources(event.data as StreamPayload | null);
+  if (incoming.length === 0) return;
+  sourcesRef.current = incoming;
+  setMessages((prev) =>
+    prev.map((message) =>
+      message.id === assistantId ? { ...message, sources: sourcesRef.current } : message
+    )
+  );
+}
 
 interface UseChatStreamParams {
   activeConvId: number | null;
@@ -119,62 +214,16 @@ export function useChatStream({
         }
         if (events.length > 0) {
           setMessages((prev) =>
-            prev.map((m) => {
-              if (m.id !== assistantId) return m;
-              let { content, thinking } = m;
-              for (const ev of events) {
-                const payload = ev.data as
-                  | { content?: string; sources?: string[] }
-                  | null;
-                if (ev.event === 'thinking' || ev.event === 'message') {
-                  const piece = payload?.content;
-                  if (typeof piece !== 'string' || piece.length === 0) continue;
-                  if (ev.event === 'thinking') {
-                    thinking = (thinking || '') + piece;
-                  } else {
-                    content += piece;
-                  }
-                } else if (ev.event === 'done') {
-                  // done 事件携带 sources（#33）；保留后端顺序（#56 收敛到 parseSources）
-                  const incoming = parseSources(payload);
-                  if (incoming.length > 0) {
-                    sourcesRef.current = incoming;
-                  }
-                }
-              }
-              return { ...m, content, thinking, sources: sourcesRef.current };
-            })
+            prev.map((message) =>
+              applyEventsToMessage(message, events, assistantId, sourcesRef)
+            )
           );
         }
       }
 
-      for (const ev of parser.end()) {
-        const payload = ev.data as
-          | { content?: string; sources?: string[] }
-          | null;
-        if (ev.event === 'thinking' || ev.event === 'message') {
-          const piece = payload?.content;
-          if (typeof piece !== 'string' || piece.length === 0) continue;
-          setMessages((prev) =>
-            prev.map((m) => {
-              if (m.id !== assistantId) return m;
-              if (ev.event === 'thinking') {
-                return { ...m, thinking: (m.thinking || '') + piece };
-              }
-              return { ...m, content: m.content + piece };
-            })
-          );
-        } else if (ev.event === 'done') {
-          const incoming = parseSources(payload);
-          if (incoming.length > 0) {
-            sourcesRef.current = incoming;
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === assistantId ? { ...m, sources: sourcesRef.current } : m
-              )
-            );
-          }
-        }
+      for (const event of parser.end()) {
+        appendFinalContent(event, assistantId, setMessages);
+        updateFinalSources(event, assistantId, sourcesRef, setMessages);
       }
     } catch (err) {
       const e = err as { name?: string; message?: string } | null;

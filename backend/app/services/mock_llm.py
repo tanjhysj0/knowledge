@@ -71,18 +71,21 @@ class MockLLMProvider:
         if self._fail_with_error:
             raise RuntimeError(MOCK_LLM_ERROR_MESSAGE)
         content = messages[-1]["content"] if messages else ""
+        response = (
+            MOCK_THINKING_PREFIX if self._include_thinking else ""
+        ) + MOCK_LLM_ANSWER
         if content.startswith("[QUERY_PLAN]"):
-            return self._mock_plan_response(content)
-        if content.startswith("[JUDGE_EVIDENCE]"):
-            return "SUFFICIENT" if self._judge_sufficient else "INSUFFICIENT"
-        if content.startswith("[PLAN_QUERIES]"):
-            return json.dumps(MOCK_PLAN_QUERIES_RESPONSE, ensure_ascii=False)
-        if content.startswith("[EXTRACT_EVENTS]"):
-            return json.dumps(MOCK_EXTRACT_EVENTS_RESPONSE, ensure_ascii=False)
-        if content.startswith("[EXTRACT_TRIPLES]"):
+            response = self._mock_plan_response(content)
+        elif content.startswith("[JUDGE_EVIDENCE]"):
+            response = "SUFFICIENT" if self._judge_sufficient else "INSUFFICIENT"
+        elif content.startswith("[PLAN_QUERIES]"):
+            response = json.dumps(MOCK_PLAN_QUERIES_RESPONSE, ensure_ascii=False)
+        elif content.startswith("[EXTRACT_EVENTS]"):
+            response = json.dumps(MOCK_EXTRACT_EVENTS_RESPONSE, ensure_ascii=False)
+        elif content.startswith("[EXTRACT_TRIPLES]"):
             # #80：返回固定三元组，供 E2E 对图数据表/查询接口做确定性断言。
-            return json.dumps(MOCK_EXTRACT_TRIPLES_RESPONSE, ensure_ascii=False)
-        return (MOCK_THINKING_PREFIX if self._include_thinking else "") + MOCK_LLM_ANSWER
+            response = json.dumps(MOCK_EXTRACT_TRIPLES_RESPONSE, ensure_ascii=False)
+        return response
 
     @staticmethod
     def _mock_plan_response(prompt: str) -> str:

@@ -173,6 +173,28 @@ const emptyForm: ProfileForm = {
   api_key: '',
 };
 
+/** 拉取模型列表前的静默跳过条件。 */
+function shouldSkipModelFetch(form: ProfileForm, editing: ModelProfile | null): boolean {
+  return !form.base_url || (!editing && !form.api_key);
+}
+
+/** 用请求参数生成缓存键，避免重复拉取同一端点的模型列表。 */
+function buildModelRequestKey(form: ProfileForm, editing: ModelProfile | null): string {
+  return [form.base_url, form.api_key ?? '', editing?.id ?? ''].join('|');
+}
+
+/** 按原顺序校验保存表单，并返回第一条错误。 */
+function validateProfileForm(
+  form: ProfileForm,
+  editing: ModelProfile | null,
+  model: string
+): string | null {
+  if (!form.base_url.trim()) return 'Base URL 不能为空';
+  if (!model) return '请先填写模型';
+  if (!editing && !form.api_key.trim()) return 'API Key 不能为空';
+  return null;
+}
+
 interface SettingsPageProps {
   kind?: SettingsKind;
 }
@@ -296,9 +318,8 @@ export default function SettingsPage({ kind = 'llm' }: SettingsPageProps) {
       setShowModelDropdown(false);
       return;
     }
-    if (!form.base_url) return;
-    if (!editing && !form.api_key) return;
-    const requestKey = [form.base_url, form.api_key ?? '', editing?.id ?? ''].join('|');
+    if (shouldSkipModelFetch(form, editing)) return;
+    const requestKey = buildModelRequestKey(form, editing);
     if (fetchedKey.current === requestKey) {
       setShowModelDropdown(true);
       return;
@@ -336,16 +357,9 @@ export default function SettingsPage({ kind = 'llm' }: SettingsPageProps) {
   const handleSave = async () => {
     setError(null);
     const model = form.model.trim();
-    if (!form.base_url.trim()) {
-      setError('Base URL 不能为空');
-      return;
-    }
-    if (!model) {
-      setError('请先填写模型');
-      return;
-    }
-    if (!editing && !form.api_key.trim()) {
-      setError('API Key 不能为空');
+    const validationError = validateProfileForm(form, editing, model);
+    if (validationError) {
+      setError(validationError);
       return;
     }
     const currentProvider = findProvider(form.provider, activeProviderPresets);

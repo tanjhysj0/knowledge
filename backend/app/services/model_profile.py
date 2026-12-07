@@ -133,7 +133,23 @@ async def _get_row(db: AsyncSession, profile_id: str) -> ModelProfile | None:
 # ----------------- 写 -----------------
 
 
-async def create_profile(  # noqa: C901  # 校验分支与密钥/DB 事务耦合，拆分易改变异常路径
+def _validate_secret_input(secret_kind: str, secret_ref: str, api_key: str) -> None:
+    """校验密钥类型、引用与明文 Key 的组合是否合法。"""
+    if secret_kind == "keychain":
+        if not api_key:
+            raise ModelProfileInvalidInputError("keychain 配置必须填写 API Key")
+    elif secret_kind == "environment":
+        if api_key:
+            raise ModelProfileInvalidInputError(
+                "environment 配置不应填写 API Key（从环境变量读取）"
+            )
+        if not _valid_env_name(secret_ref):
+            raise ModelProfileInvalidInputError("环境变量名不合法")
+    else:
+        raise ModelProfileInvalidInputError(f"不支持的 secret_kind: {secret_kind}")
+
+
+async def create_profile(
     db: AsyncSession, payload: ModelProfileCreate
 ) -> ModelProfileResponse:
     """``POST /api/model-profiles``。
@@ -154,18 +170,7 @@ async def create_profile(  # noqa: C901  # 校验分支与密钥/DB 事务耦合
     secret_ref = (payload.secret_ref or "").strip()
     api_key = (payload.api_key or "").strip()
 
-    if secret_kind == "keychain":
-        if not api_key:
-            raise ModelProfileInvalidInputError("keychain 配置必须填写 API Key")
-    elif secret_kind == "environment":
-        if api_key:
-            raise ModelProfileInvalidInputError(
-                "environment 配置不应填写 API Key（从环境变量读取）"
-            )
-        if not _valid_env_name(secret_ref):
-            raise ModelProfileInvalidInputError("环境变量名不合法")
-    else:
-        raise ModelProfileInvalidInputError(f"不支持的 secret_kind: {secret_kind}")
+    _validate_secret_input(secret_kind, secret_ref, api_key)
 
     rows = await list_profile_rows(db)
     is_default = bool(payload.is_default) or not rows

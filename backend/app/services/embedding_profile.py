@@ -272,6 +272,26 @@ async def create_profile(  # noqa: C901, PLR0912  # 校验/探测/密钥/DB 事�
     return to_response(row)
 
 
+async def _resolve_update_probe_key(
+    db: AsyncSession,
+    row: EmbeddingProfile,
+    secret_ref: str,
+    api_key: str,
+) -> str:
+    """按更新后的配置解析探测密钥，保留原有异常分类。"""
+    if api_key:
+        return api_key
+    if row.secret_kind == "environment":
+        probe_key = secret_store.get_environment_secret(secret_ref) or ""
+        if not probe_key:
+            raise ModelProfileSecretError(f"环境变量 {secret_ref} 未设置")
+        return probe_key
+    try:
+        return await secret_store.resolve_secret(db, row.secret_kind, secret_ref)
+    except (ValueError, RuntimeError) as exc:
+        raise ModelProfileSecretError(f"读取词嵌入配置密钥失败: {exc}") from exc
+
+
 async def update_profile(  # noqa: C901, PLR0912  # 多字段校验与探测/密钥写入耦合，拆分易改变异常路径
     db: AsyncSession,
     profile_id: str,
@@ -315,21 +335,7 @@ async def update_profile(  # noqa: C901, PLR0912  # 多字段校验与探测/密
         payload.base_url is not None or payload.model is not None or bool(api_key)
     )
     if validate and connection_changed:
-        probe_key = api_key
-        if not probe_key:
-            if row.secret_kind == "environment":
-                probe_key = secret_store.get_environment_secret(secret_ref) or ""
-                if not probe_key:
-                    raise ModelProfileSecretError(f"环境变量 {secret_ref} 未设置")
-            else:
-                try:
-                    probe_key = await secret_store.resolve_secret(
-                        db, row.secret_kind, secret_ref
-                    )
-                except (ValueError, RuntimeError) as exc:
-                    raise ModelProfileSecretError(
-                        f"读取词嵌入配置密钥失败: {exc}"
-                    ) from exc
+        probe_key = await _resolve_update_probe_key(db, row, secret_ref, api_key)
         await _probe_embedding_model(base_url, probe_key, model)
 
     row.name = name
@@ -398,6 +404,33 @@ async def _demote_defaults(db: AsyncSession) -> None:
     )
 
 
+async def _resolve_remote_list_api_key(
+    db: AsyncSession, payload: ModelProfileListModelsRequest
+) -> str:
+    """解析模型列表请求密钥，优先级与原请求契约保持一致。"""
+    api_key = (payload.api_key or "").strip()
+    if api_key:
+        return api_key
+    if payload.profile_id:
+        row = await _get_row(db, payload.profile_id)
+        if row is None:
+            raise ModelProfileInvalidInputError("词嵌入配置不存在，无法读取密钥")
+        try:
+            return await secret_store.resolve_secret(
+                db, row.secret_kind, row.secret_ref
+            )
+        except (ValueError, RuntimeError) as exc:
+            raise ModelProfileSecretError(f"读取词嵌入配置密钥失败: {exc}") from exc
+    if payload.secret_kind == "environment" and payload.secret_ref:
+        value = secret_store.get_environment_secret(payload.secret_ref)
+        if not value:
+            raise ModelProfileInvalidInputError(
+                f"环境变量 {payload.secret_ref} 未设置"
+            )
+        return value
+    raise ModelProfileInvalidInputError("API Key 不能为空")
+
+
 async def list_remote_models(  # noqa: C901, PLR0912  # 多服务商策略分支与密钥解析耦合，拆分易改变异常路径
     db: AsyncSession, payload: ModelProfileListModelsRequest
 ) -> list[str]:
@@ -416,27 +449,7 @@ async def list_remote_models(  # noqa: C901, PLR0912  # 多服务商策略分支
     if builtin is not None:
         return list(builtin)
 
-    api_key = (payload.api_key or "").strip()
-    if not api_key:
-        if payload.profile_id:
-            row = await _get_row(db, payload.profile_id)
-            if row is None:
-                raise ModelProfileInvalidInputError("词嵌入配置不存在，无法读取密钥")
-            try:
-                api_key = await secret_store.resolve_secret(
-                    db, row.secret_kind, row.secret_ref
-                )
-            except (ValueError, RuntimeError) as exc:
-                raise ModelProfileSecretError(f"读取词嵌入配置密钥失败: {exc}") from exc
-        elif payload.secret_kind == "environment" and payload.secret_ref:
-            value = secret_store.get_environment_secret(payload.secret_ref)
-            if not value:
-                raise ModelProfileInvalidInputError(
-                    f"环境变量 {payload.secret_ref} 未设置"
-                )
-            api_key = value
-        else:
-            raise ModelProfileInvalidInputError("API Key 不能为空")
+    api_key = await _resolve_remote_list_api_key(db, payload)
 
     url = f"{base_url}{strategy['path']}"
     params = strategy.get("params")

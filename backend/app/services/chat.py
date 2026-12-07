@@ -121,7 +121,7 @@ def _evidence_detail(evidence_pack: Any) -> List[Dict]:
     ]
 
 
-async def ask(  # noqa: PLR0917  # 由路由依赖注入按位置传参，改为 keyword-only 会破坏调用约定
+async def ask(  # noqa: PLR0913, PLR0917  # 保留服务签名与位置传参调用契约
     question: str,
     document_ids: List[int],
     conversation_id: int,
@@ -210,7 +210,39 @@ async def ask(  # noqa: PLR0917  # 由路由依赖注入按位置传参，改为
     return {"answer": answer_text, "sources": sources}
 
 
-async def stream_answer(  # noqa: C901, PLR0917  # 流式生成器含 DB 事务，拆分易改变运行时行为
+async def _stream_llm_segments(
+    rag_service: RAGService,
+    messages: List[Dict[str, str]],
+    splitter: ThinkSplitter,
+    used_external: bool,
+) -> AsyncIterator[tuple[str, str]]:
+    """把 LLM 分块转换为思考或回答分段，并记录流式调用耗时。"""
+    llm_start = time.perf_counter()
+    first_token_logged = False
+    async for chunk_data in rag_service._llm().stream_chat(messages=messages):
+        for kind, segment in splitter.feed(chunk_data):
+            if not segment:
+                continue
+            if not first_token_logged:
+                first_token_logged = True
+                logger.info(
+                    "[perf] chat.llm_first_token ms=%.1f",
+                    elapsed_ms(llm_start),
+                )
+            yield kind, segment
+
+    for kind, segment in splitter.flush():
+        if segment:
+            yield kind, segment
+
+    logger.info(
+        "[perf] chat.llm_stream_total external=%s ms=%.1f",
+        used_external,
+        elapsed_ms(llm_start),
+    )
+
+
+async def stream_answer(  # noqa: C901, PLR0913, PLR0917  # 保留服务签名与位置传参契约
     question: str,
     document_ids: List[int],
     conversation_id: int,
@@ -297,33 +329,9 @@ async def stream_answer(  # noqa: C901, PLR0917  # 流式生成器含 DB 事务�
                 "data": json.dumps(evidence_pack.to_dict(), ensure_ascii=False),
             }
 
-        llm_start = time.perf_counter()
-        first_token_logged = False
-        async for chunk_data in rag_service._llm().stream_chat(messages=messages):
-            for kind, segment in splitter.feed(chunk_data):
-                if not segment:
-                    continue
-                if not first_token_logged:
-                    first_token_logged = True
-                    logger.info(
-                        "[perf] chat.llm_first_token ms=%.1f",
-                        elapsed_ms(llm_start),
-                    )
-                if kind == "thinking":
-                    yield {
-                        "event": "thinking",
-                        "data": json.dumps({"content": segment}, ensure_ascii=False),
-                    }
-                else:
-                    full_answer += segment
-                    yield {
-                        "event": "message",
-                        "data": json.dumps({"content": segment}, ensure_ascii=False),
-                    }
-
-        for kind, segment in splitter.flush():
-            if not segment:
-                continue
+        async for kind, segment in _stream_llm_segments(
+            rag_service, messages, splitter, used_external
+        ):
             if kind == "thinking":
                 yield {
                     "event": "thinking",
@@ -335,12 +343,6 @@ async def stream_answer(  # noqa: C901, PLR0917  # 流式生成器含 DB 事务�
                     "event": "message",
                     "data": json.dumps({"content": segment}, ensure_ascii=False),
                 }
-
-        logger.info(
-            "[perf] chat.llm_stream_total external=%s ms=%.1f",
-            used_external,
-            elapsed_ms(llm_start),
-        )
 
         assistant_msg = ChatMessage(
             role="assistant",

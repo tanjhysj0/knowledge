@@ -46,15 +46,18 @@ ignore = [
 max-complexity = 10
 
 [tool.ruff.lint.pylint]
-# 函数规模度量上限。
-max-args = 6
-max-positional-args = 5
-max-statements = 60
-max-branches = 15
-max-returns = 6
+# 函数规模度量上限（偏严格）。
+max-args = 5
+max-positional-args = 4
+max-statements = 50
+max-branches = 12
+max-returns = 5
 
 [tool.ruff.lint.per-file-ignores]
 # 测试与脚本不强制 docstring/类型注解（pytest fixture 参数也需保留）。
-"tests/**/*" = ["D", "ANN", "ARG"]
+# 测试/eval 的规模度量（参数个数/分支/返回等）属参数化测试与数据处理的常态，一并豁免。
+"tests/**/*" = ["D", "ANN", "ARG", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917"]
 "scripts/**/*" = ["D", "ANN"]
-"eval/**/*" = ["D", "ANN"]
+"eval/**/*" = ["D", "ANN", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917"]
+# FastAPI 路由的依赖注入参数多为框架特性，豁免参数个数限制。
+"app/api/**/*" = ["PLR0913", "PLR0917"]
