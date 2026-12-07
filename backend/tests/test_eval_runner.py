@@ -168,7 +168,8 @@ class TestRunQueries:
         pipeline = _pipeline(retriever)
 
         # 检索侧 provider 由 embedding_plan 解析（按小说词嵌入配置）；
-        # 计划解析失败后回退全局 provider 仍失败，异常必须向上暴露。
+        # 计划解析（数据库）失败后不再降级全局模型，异常必须向上暴露，
+        # 不能被记录成“成功但空结果”。
         with patch(
             "app.services.retrieval.embedding_plan.get_session_maker",
             side_effect=RuntimeError("db down"),
@@ -185,7 +186,7 @@ class TestRunQueries:
             )
 
         assert result.records["q1"].success is False
-        assert "embedding down" in result.records["q1"].error
+        assert "db down" in result.records["q1"].error
 
     @pytest.mark.asyncio
     async def test_bm25_dependency_failure_is_not_reported_as_success(self):
@@ -296,3 +297,52 @@ class TestBuildRetrievers:
     def test_unknown_strategy_raises(self):
         with pytest.raises(ValueError, match="weird"):
             build_eval_retrievers(["weird"], available={"dense": object()})
+
+    def test_dense_default_resolver_passes_strict_flag(self, monkeypatch):
+        """dense 未注入 plan_resolver 时走业务路径，并把 strict 传给解析器。"""
+        from app.services.retrieval import dense as dense_module
+
+        calls = {}
+
+        async def _fake_resolve(document_ids, *, strict=False):
+            calls["document_ids"] = document_ids
+            calls["strict"] = strict
+            return [("PROVIDER", document_ids)]
+
+        monkeypatch.setattr(
+            dense_module, "resolve_query_embedding_plan", _fake_resolve
+        )
+
+        retriever = DenseRetriever()
+        retriever.strict = True  # 评测装配后置开启 strict
+        plan = asyncio.run(retriever._resolve_plan([11, 12]))
+
+        assert calls == {"document_ids": [11, 12], "strict": True}
+        assert plan == [("PROVIDER", [11, 12])]
+
+    def test_run_queries_stops_on_profile_resolution_failure(self):
+        """配置失效异常必须向上传播，停止整个评测，而非记录为单条失败。"""
+        from app.services.retrieval import embedding_plan
+
+        dataset = EvalDataset(
+            name="d",
+            corpus=[CorpusDoc(id="d1", text="x")],
+            queries=[EvalQuery(id="q1", text="hello")],
+        )
+
+        class _BoomPipeline:
+            async def retrieve(self, query, scope):
+                raise embedding_plan.EmbeddingProfileResolutionError("profile gone")
+
+        with pytest.raises(
+            embedding_plan.EmbeddingProfileResolutionError, match="profile gone"
+        ):
+            asyncio.run(
+                run_queries(
+                    dataset,
+                    _BoomPipeline(),  # type: ignore[arg-type]
+                    {1: "d1"},
+                    [1],
+                    10,
+                )
+            )

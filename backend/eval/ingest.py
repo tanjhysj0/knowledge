@@ -72,18 +72,36 @@ def read_manifest(path: Path) -> Optional[Dict[str, Any]]:
 
 
 def _validate_manifest_environment(
-    manifest: Dict[str, Any], settings: Any
+    manifest: Dict[str, Any],
+    settings: Any,
+    *,
+    provider: Any = None,
+    profile_id: Optional[str] = None,
 ) -> None:
-    """旧 manifest 只能在其原始数据库与 embedding 环境中删除或复用。"""
-    expected = {
-        "db_name": settings.postgres_db,
-        "embedding_provider": settings.embedding_provider,
-        "embedding_model": settings.embedding_model,
-    }
+    """旧 manifest 只能在其原始数据库与 embedding 环境中删除或复用。
+
+    指定了词嵌入配置时，环境身份按该配置（而非 settings）比对：同一个
+    配置才能复用已有向量，否则必须重建。
+    """
+    if provider is not None:
+        expected = {
+            "db_name": settings.postgres_db,
+            "embedding_provider": "http",
+            "embedding_model": getattr(provider, "model_name", None)
+            or settings.embedding_model,
+            "embedding_profile_id": profile_id or "",
+        }
+    else:
+        expected = {
+            "db_name": settings.postgres_db,
+            "embedding_provider": settings.embedding_provider,
+            "embedding_model": settings.embedding_model,
+            "embedding_profile_id": "",
+        }
     mismatches = [
         f"{field}: manifest={manifest.get(field)!r}, 当前={value!r}"
         for field, value in expected.items()
-        if manifest.get(field) != value
+        if (manifest.get(field) or "") != value
     ]
     if mismatches:
         raise ValueError(
@@ -107,6 +125,7 @@ class IngestResult:
     embedding_provider: str
     embedding_model: str
     db_name: str
+    embedding_profile_id: str = ""
     elapsed_sec: float = 0.0
     created_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
@@ -127,6 +146,7 @@ class IngestResult:
             "embedding_provider": self.embedding_provider,
             "embedding_model": self.embedding_model,
             "db_name": self.db_name,
+            "embedding_profile_id": self.embedding_profile_id,
             "elapsed_sec": self.elapsed_sec,
             "created_at": self.created_at,
         }
@@ -154,15 +174,27 @@ class IngestResult:
             embedding_provider=str(payload.get("embedding_provider") or ""),
             embedding_model=str(payload.get("embedding_model") or ""),
             db_name=str(payload.get("db_name") or ""),
+            embedding_profile_id=str(payload.get("embedding_profile_id") or ""),
             elapsed_sec=float(payload.get("elapsed_sec") or 0.0),
             created_at=str(payload.get("created_at") or ""),
         )
 
 
 def _document_rows(
-    dataset: EvalDataset, slug: str
+    dataset: EvalDataset,
+    slug: str,
+    *,
+    embedding_profile_id: str = "",
+    embedding_model: str = "",
 ) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
-    """构造 documents 插入行，并返回 ``file_path → external_id`` 映射。"""
+    """构造 documents 插入行，并返回 ``file_path → external_id`` 映射。
+
+    每行标记 ``source=eval``（前台不展示、不参与前台检索），并记录建索引
+    所用的词嵌入配置，供检索路径按 ``embedding_profile_id`` 解析同款模型，
+    保证建索引与检索模型一致。
+    """
+    from app.models.document import DOCUMENT_SOURCE_EVAL
+
     rows: List[Dict[str, Any]] = []
     path_to_external: Dict[str, str] = {}
     for doc in dataset.corpus:
@@ -180,6 +212,9 @@ def _document_rows(
                 "chunk_count": 1,
                 "status": "ready",
                 "progress": 100,
+                "source": DOCUMENT_SOURCE_EVAL,
+                "embedding_profile_id": embedding_profile_id or "",
+                "embedding_model": embedding_model or "",
             }
         )
     return rows, path_to_external
@@ -191,15 +226,15 @@ def _chunks(values: Sequence[int], size: int) -> Iterable[Sequence[int]]:
 
 
 async def delete_eval_documents(document_ids: Sequence[int]) -> int:
-    """按 document_id 批量清理评测语料（向量/BM25/元数据/图谱/文档行）。"""
-    ids = [int(value) for value in document_ids]
-    if not ids:
-        return 0
+    """按 document_id 批量清理评测语料（向量/BM25/元数据/图谱/文档行）。
 
-    from sqlalchemy import delete
+    只删除 ``source=eval`` 的文档及其关联数据；即使 manifest 损坏、混入了
+    业务文档 id，也不会误删业务数据。返回实际删除的评测文档数。
+    """
+    from sqlalchemy import delete, select
 
     from app.core.database import get_session_maker
-    from app.models.document import Document
+    from app.models.document import DOCUMENT_SOURCE_EVAL, Document
     from app.models.graph import GraphEntity, GraphRelation
     from app.models.retrieval_index import (
         Bm25Chunk,
@@ -210,9 +245,25 @@ async def delete_eval_documents(document_ids: Sequence[int]) -> int:
         VectorChunk,
     )
 
+    requested = [int(value) for value in document_ids]
+    if not requested:
+        return 0
+
     session_maker = get_session_maker()
     async with session_maker() as db:
-        for chunk in _chunks(ids, DELETE_BATCH_SIZE):
+        # 先确认哪些 id 确实是评测语料（source=eval），只清理这些。
+        result = await db.execute(
+            select(Document.id).where(
+                Document.id.in_(requested),
+                Document.source == DOCUMENT_SOURCE_EVAL,
+            )
+        )
+        eval_ids = [int(row) for row in result.scalars().all()]
+        if not eval_ids:
+            await db.commit()
+            return 0
+
+        for chunk in _chunks(eval_ids, DELETE_BATCH_SIZE):
             for model in (
                 VectorChunk,
                 Bm25Chunk,
@@ -228,9 +279,14 @@ async def delete_eval_documents(document_ids: Sequence[int]) -> int:
             await db.execute(
                 delete(GraphEntity).where(GraphEntity.document_id.in_(chunk))
             )
-            await db.execute(delete(Document).where(Document.id.in_(chunk)))
+            await db.execute(
+                delete(Document).where(
+                    Document.id.in_(chunk),
+                    Document.source == DOCUMENT_SOURCE_EVAL,
+                )
+            )
         await db.commit()
-    return len(ids)
+    return len(eval_ids)
 
 
 async def _insert_documents(
@@ -238,6 +294,9 @@ async def _insert_documents(
     slug: str,
     external_to_document: Dict[str, int],
     document_to_external: Dict[int, str],
+    *,
+    embedding_profile_id: str = "",
+    embedding_model: str = "",
 ) -> None:
     """批量写入 documents，并在每批提交前登记 ID 供失败清理使用。"""
     from sqlalchemy import insert, select
@@ -245,7 +304,12 @@ async def _insert_documents(
     from app.core.database import get_session_maker
     from app.models.document import Document
 
-    rows, path_to_external = _document_rows(dataset, slug)
+    rows, path_to_external = _document_rows(
+        dataset,
+        slug,
+        embedding_profile_id=embedding_profile_id,
+        embedding_model=embedding_model,
+    )
     session_maker = get_session_maker()
 
     async with session_maker() as db:
@@ -273,6 +337,7 @@ async def _insert_indexes(
     dataset: EvalDataset,
     external_to_document: Dict[str, int],
     batch_size: int,
+    provider: Any = None,
 ) -> None:
     """批量生成 embedding 与 BM25 tokens，写入向量表与 BM25 表。"""
     from sqlalchemy import insert
@@ -285,7 +350,7 @@ async def _insert_indexes(
     from app.services.vector_store import VectorStoreService
 
     settings = get_settings()
-    provider = get_embedding_provider()
+    provider = provider or get_embedding_provider()
     dim = int(getattr(provider, "dim", settings.embedding_dim))
     vector_store = VectorStoreService(dim=dim)
     loop = asyncio.get_running_loop()
@@ -347,8 +412,15 @@ async def ingest_dataset(
     batch_size: int = 32,
     reset: bool = True,
     dataset_format: str = "beir",
+    provider: Any = None,
+    embedding_profile_id: Optional[str] = None,
 ) -> IngestResult:
-    """把评测语料写入独立评测库，并返回/复用 manifest。"""
+    """把评测语料写入业务库（标记 source=eval 隔离），并返回/复用 manifest。
+
+    ``provider`` 可注入业务库中的词嵌入配置（线上同款模型）；不传则沿用
+    settings 决定的全局 provider。``embedding_profile_id`` 会写进 documents
+    行，供检索路径按配置解析同款模型，保证建索引与检索一致。
+    """
     dataset.validate()
     if batch_size <= 0:
         raise ValueError("batch_size 必须为正整数")
@@ -362,7 +434,9 @@ async def ingest_dataset(
     existing = read_manifest(manifest_file)
     settings = get_settings()
     if existing is not None:
-        _validate_manifest_environment(existing, settings)
+        _validate_manifest_environment(
+            existing, settings, provider=provider, profile_id=embedding_profile_id
+        )
 
     await init_db()
 
@@ -376,6 +450,12 @@ async def ingest_dataset(
         # 旧 ID 已删除，后续任何失败都不能留下指向旧数据的 manifest。
         manifest_file.unlink()
 
+    # 建索引与 documents 行记录使用同一个模型名，保持单一真值。
+    index_model_name = (
+        getattr(provider, "model_name", None) or settings.embedding_model
+        if provider is not None
+        else settings.embedding_model
+    )
     started = time.perf_counter()
     external_to_document: Dict[str, int] = {}
     document_to_external: Dict[int, str] = {}
@@ -385,8 +465,10 @@ async def ingest_dataset(
             dataset_slug(dataset.name),
             external_to_document,
             document_to_external,
+            embedding_profile_id=embedding_profile_id or "",
+            embedding_model=index_model_name,
         )
-        await _insert_indexes(dataset, external_to_document, batch_size)
+        await _insert_indexes(dataset, external_to_document, batch_size, provider)
 
         result = IngestResult(
             dataset_name=dataset.name,
@@ -397,9 +479,12 @@ async def ingest_dataset(
             external_to_document=external_to_document,
             document_to_external=document_to_external,
             corpus_count=dataset.corpus_count,
-            embedding_provider=settings.embedding_provider,
-            embedding_model=settings.embedding_model,
+            embedding_provider=(
+                "http" if provider is not None else settings.embedding_provider
+            ),
+            embedding_model=index_model_name,
             db_name=settings.postgres_db,
+            embedding_profile_id=embedding_profile_id or "",
             elapsed_sec=time.perf_counter() - started,
         )
 

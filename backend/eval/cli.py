@@ -22,6 +22,7 @@ import argparse
 import asyncio
 import os
 import re
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -31,8 +32,8 @@ from typing import List, Optional, Sequence
 def _add_db_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--postgres-db",
-        default="knowledge_eval",
-        help="评测数据库名（默认 knowledge_eval，禁止默认使用业务库）",
+        default="docqa",
+        help="评测数据库名（默认 docqa 业务库；评测语料以 source=eval 标记隔离）",
     )
     parser.add_argument("--postgres-host", default=None)
     parser.add_argument("--postgres-port", type=int, default=None)
@@ -50,6 +51,22 @@ def _add_embedding_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--embedding-model", default=None)
     parser.add_argument("--embedding-api-url", default=None)
     parser.add_argument("--embedding-dim", type=int, default=None)
+
+
+def _add_embedding_profile_args(parser: argparse.ArgumentParser) -> None:
+    """复用业务库里的「词嵌入配置」（与线上检索同一份配置）。"""
+    parser.add_argument(
+        "--embedding-profile",
+        default=None,
+        metavar="ID|default",
+        help="复用数据库中的词嵌入配置：default 用默认配置，或传配置 id；"
+        "不传则沿用 settings 决定的全局 provider",
+    )
+    parser.add_argument(
+        "--embedding-config-db",
+        default="docqa",
+        help="词嵌入配置所在的业务库名（默认 docqa，只读）",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -94,7 +111,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--scope",
         choices=["manifest", "all"],
         default="manifest",
-        help="检索范围：manifest=只检索本次评测文档；all=检索整库（需独立评测库）",
+        help=(
+            "检索范围：manifest=只检索本次评测文档；"
+            "all=检索业务库中所有评测语料（source=eval，不含用户文档）"
+        ),
     )
     retrieve.add_argument("--work-dir", default=None)
     retrieve.add_argument("--output", default=None)
@@ -110,13 +130,9 @@ def build_parser() -> argparse.ArgumentParser:
     retrieve.add_argument(
         "--save-per-query", action="store_true", help="在 JSON 中保存逐 query 排序"
     )
-    retrieve.add_argument(
-        "--allow-non-eval-db",
-        action="store_true",
-        help="允许在库名不含 eval 的数据库上运行（危险）",
-    )
     _add_db_args(retrieve)
     _add_embedding_args(retrieve)
+    _add_embedding_profile_args(retrieve)
 
     rag = sub.add_parser("rag", help="真实 RAGService 流式端到端质量与时延评测")
     rag.add_argument("--format", choices=["golden"], default="golden")
@@ -136,37 +152,27 @@ def build_parser() -> argparse.ArgumentParser:
     rag.add_argument("--batch-size", type=int, default=32)
     rag.add_argument("--no-reset", action="store_true")
     rag.add_argument("--save-per-query", action="store_true")
-    rag.add_argument("--allow-non-eval-db", action="store_true")
     _add_db_args(rag)
     _add_embedding_args(rag)
+    _add_embedding_profile_args(rag)
 
     prepare = sub.add_parser(
         "prepare-hf", help="从 HuggingFace 数据集导出 BEIR 目录"
     )
     prepare.add_argument("--name", required=True, help="HuggingFace 数据集名")
     prepare.add_argument("--config", default=None, help="数据集 config 名")
+    prepare.add_argument(
+        "--qrels-name",
+        default=None,
+        help="独立的 qrels 数据集名（如 BeIR/scifact-qrels）；不传则从主数据集内找",
+    )
     prepare.add_argument("--out", required=True, help="输出 BEIR 目录")
 
-    init_db = sub.add_parser("init-db", help="创建独立评测数据库")
-    init_db.add_argument(
-        "--allow-non-eval-db",
-        action="store_true",
-        help="允许创建库名不含 eval 的数据库（危险）",
+    init_db = sub.add_parser(
+        "init-db", help="创建目标数据库（已存在则跳过；表结构由应用启动时迁移）"
     )
     _add_db_args(init_db)
     return parser
-
-
-def _ensure_eval_db(args: argparse.Namespace) -> None:
-    """拒绝默认在业务库上跑评测，避免误删/误写。"""
-    db_name = getattr(args, "postgres_db", "") or ""
-    if "eval" not in db_name.lower() and not getattr(
-        args, "allow_non_eval_db", False
-    ):
-        raise SystemExit(
-            f"拒绝在库 {db_name!r} 上运行评测：库名需包含 eval，"
-            "或显式加 --allow-non-eval-db。"
-        )
 
 
 def _set_env(args: argparse.Namespace) -> None:
@@ -212,8 +218,90 @@ def _print_stats(stats: dict) -> None:
     print(f"  平均相关文档数:  {stats['avg_relevant_per_query']:.2f}")
 
 
+async def _load_embedding_profile(args: argparse.Namespace):
+    """读取业务库中的词嵌入配置，返回 ``(provider, 模型名, 配置 id)``。
+
+    ``--embedding-profile default`` 表示使用默认配置；库里没有默认配置时
+    直接停止，避免用 settings 里的全局模型冒充线上模型。配置不可用（密钥
+    失效、端点报错、维度不一致）同样停止，不降级。
+    """
+    target = (getattr(args, "embedding_profile", None) or "").strip()
+    if not target:
+        return None, None, None
+
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+    from app.core.config import get_settings
+    from app.models.embedding_profile import EmbeddingProfile
+    from app.services import embedding_profile as profile_service
+
+    settings = get_settings()
+    source_url = (
+        f"postgresql+asyncpg://{settings.postgres_user}:"
+        f"{settings.postgres_password}@{settings.postgres_host}:"
+        f"{settings.postgres_port}/{args.embedding_config_db}"
+    )
+    engine = create_async_engine(source_url)
+    try:
+        async with AsyncSession(engine) as db:
+            if target == "default":
+                result = await db.execute(
+                    select(EmbeddingProfile).where(
+                        EmbeddingProfile.is_default.is_(True)
+                    )
+                )
+                row = result.scalars().first()
+                if row is None:
+                    raise SystemExit(
+                        "数据库中没有任何默认词嵌入配置，已停止评测："
+                        "请先在模型管理中把一条词嵌入配置设为默认"
+                    )
+            else:
+                row = await profile_service.get_profile_row(db, target)
+                if row is None:
+                    raise SystemExit(f"词嵌入配置 {target} 不存在，已停止评测")
+            dim = await profile_service.probe_profile_dimension(db, row.id)
+            provider = await profile_service.build_index_provider(db, row, dim=dim)
+            return provider, row.model or "", row.id
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 — 配置不可用必须停止，不能静默降级
+        raise SystemExit(
+            f"加载词嵌入配置 {target!r} 失败，已停止评测: {exc}"
+        ) from exc
+    finally:
+        await engine.dispose()
+
+
+async def _resolve_scope_document_ids(
+    scope: str, ingest
+) -> Optional[List[int]]:
+    """按 --scope 决定检索范围的文档 id 列表。
+
+    - manifest：只检索本次评测写入的文档；
+    - all：检索业务库中所有评测语料（source=eval），绝不包含用户文档。
+    """
+    if scope == "manifest":
+        return ingest.document_ids
+    from sqlalchemy import select
+
+    from app.core.database import get_session_maker
+    from app.models.document import DOCUMENT_SOURCE_EVAL, Document
+
+    session_maker = get_session_maker()
+    async with session_maker() as db:
+        result = await db.execute(
+            select(Document.id).where(Document.source == DOCUMENT_SOURCE_EVAL)
+        )
+        return [int(row) for row in result.scalars().all()]
+
+
 async def _run_retrieve(args: argparse.Namespace) -> None:
     from app.core.config import get_settings
+    from app.services.retrieval.embedding_plan import (
+        EmbeddingProfileResolutionError,
+    )
     from eval.datasets import EvalDataset, dataset_stats, load_eval_dataset
     from eval.ingest import dataset_slug, ingest_dataset
     from eval.report import (
@@ -256,12 +344,20 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
         return
 
     settings = get_settings()
-    if settings.embedding_provider == "mock":
+    provider, profile_model, profile_id = await _load_embedding_profile(args)
+    if settings.embedding_provider == "mock" and provider is None:
         print("警告：embedding_provider=mock 只适合链路自检，检索指标没有参考价值。")
+    if provider is not None:
+        print(
+            f"词嵌入配置: id={profile_id} model={provider.model_name} "
+            f"dim={provider.dim}（来自库 {args.embedding_config_db}）"
+        )
+    effective_provider = settings.embedding_provider if provider is None else "http"
+    effective_model = settings.embedding_model if provider is None else profile_model
     print(
         f"评测环境: db={settings.postgres_db} "
-        f"embedding={settings.embedding_provider}/{settings.embedding_model} "
-        f"dim={settings.embedding_dim}"
+        f"embedding={effective_provider}/{effective_model} "
+        f"dim={provider.dim if provider is not None else settings.embedding_dim}"
     )
 
     work_dir = Path(
@@ -273,6 +369,8 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
         batch_size=args.batch_size,
         reset=not args.no_reset,
         dataset_format=args.format,
+        provider=provider,
+        embedding_profile_id=profile_id,
     )
     print(
         f"评测语料就绪: corpus={ingest.corpus_count} "
@@ -280,18 +378,28 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
         f"耗时={ingest.elapsed_sec:.2f}s manifest={ingest.manifest_path}"
     )
 
-    document_ids = ingest.document_ids if args.scope == "manifest" else None
-    results = await evaluate_dataset(
-        dataset,
-        ingest.document_to_external,
-        document_ids,
-        strategy_sets,
-        args.k,
-        retrieval_top_k=args.retrieval_top_k,
-        fused_top_n=args.fused_top_n,
-        timeout_sec=args.query_timeout_sec,
-        warmup=args.warmup,
-    )
+    document_ids = await _resolve_scope_document_ids(args.scope, ingest)
+    try:
+        results = await evaluate_dataset(
+            dataset,
+            ingest.document_to_external,
+            document_ids,
+            strategy_sets,
+            args.k,
+            retrieval_top_k=args.retrieval_top_k,
+            fused_top_n=args.fused_top_n,
+            timeout_sec=args.query_timeout_sec,
+            warmup=args.warmup,
+        )
+    except EmbeddingProfileResolutionError as exc:
+        # 配置失效：建索引与检索模型已不一致，停止评测并给出明确错误。
+        print(f"错误: {exc}", file=sys.stderr)
+        print(
+            "评测语料的向量是用某个 embedding_profile 建的，但检索时该配置已"
+            "不存在或不可用。请恢复配置或用 --no-reset=false 重建索引后重试。",
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from exc
 
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir = Path(
@@ -303,8 +411,8 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
         query_count=dataset.query_count,
         evaluated_query_count=stats["queries_with_qrels"],
         k=args.k,
-        embedding_provider=settings.embedding_provider,
-        embedding_model=settings.embedding_model,
+        embedding_provider=effective_provider,
+        embedding_model=effective_model,
         db_name=settings.postgres_db,
         strategies=results,
         config={
@@ -318,6 +426,7 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
             "limit_queries": args.limit_queries,
             "with_qrels_only": args.with_qrels_only,
             "batch_size": args.batch_size,
+            "embedding_profile_id": profile_id,
         },
     )
     write_report(report, out_dir, save_per_query=args.save_per_query)
@@ -393,6 +502,9 @@ async def _run_rag(args: argparse.Namespace) -> None:
     runtime = await _load_real_llm(args)
     print(f"真实回答/评审模型: {runtime.provider_type}/{runtime.model_name}")
     settings = get_settings()
+    # 与 retrieve 一致：指定词嵌入配置时用它建索引，并把配置 id 写进文档，
+    # 检索阶段才能按同一配置解析模型，避免建索引与检索用错模型。
+    provider, profile_model, profile_id = await _load_embedding_profile(args)
     work_dir = Path(args.work_dir or f"eval_work/{dataset_slug(dataset.name)}")
     ingest = await ingest_dataset(
         dataset,
@@ -400,6 +512,8 @@ async def _run_rag(args: argparse.Namespace) -> None:
         batch_size=args.batch_size,
         reset=not args.no_reset,
         dataset_format=args.format,
+        provider=provider,
+        embedding_profile_id=profile_id,
     )
     print(
         f"评测语料就绪: corpus={ingest.corpus_count} "
@@ -436,8 +550,8 @@ async def _run_rag(args: argparse.Namespace) -> None:
         corpus_count=dataset.corpus_count,
         query_count=dataset.query_count,
         top_k=args.top_k,
-        embedding_provider=settings.embedding_provider,
-        embedding_model=settings.embedding_model,
+        embedding_provider="http" if provider is not None else settings.embedding_provider,
+        embedding_model=profile_model or settings.embedding_model,
         db_name=settings.postgres_db,
         llm_model=runtime.model_name,
         judge_model=runtime.model_name,
@@ -455,6 +569,7 @@ async def _run_rag(args: argparse.Namespace) -> None:
             "run_elapsed_sec": elapsed,
             "trulens_db": str(out_dir / "trulens.sqlite"),
             "mock_llm": False,
+            "embedding_profile_id": profile_id or "",
         },
     )
     write_report(report, out_dir, save_per_query=args.save_per_query)
@@ -465,19 +580,22 @@ async def _run_rag(args: argparse.Namespace) -> None:
 async def _run_init_db(args: argparse.Namespace) -> None:
     import asyncpg
 
-    db_name = args.postgres_db
+    from app.core.config import get_settings
+
+    # 未显式传参时沿用 .env/settings 的连接信息，避免回落到 localhost:5432。
+    settings = get_settings()
+    db_name = args.postgres_db or settings.postgres_db
     if not re.fullmatch(r"[A-Za-z0-9_\-]+", db_name or ""):
         raise SystemExit(f"非法数据库名: {db_name!r}")
 
     connect_kwargs = {"database": "postgres"}
-    if args.postgres_host:
-        connect_kwargs["host"] = args.postgres_host
-    if args.postgres_port:
-        connect_kwargs["port"] = args.postgres_port
-    if args.postgres_user:
-        connect_kwargs["user"] = args.postgres_user
-    if args.postgres_password:
-        connect_kwargs["password"] = args.postgres_password
+    connect_kwargs["host"] = args.postgres_host or settings.postgres_host
+    connect_kwargs["port"] = args.postgres_port or settings.postgres_port
+    connect_kwargs["user"] = args.postgres_user or settings.postgres_user
+    if args.postgres_password or settings.postgres_password:
+        connect_kwargs["password"] = (
+            args.postgres_password or settings.postgres_password
+        )
 
     conn = await asyncpg.connect(**connect_kwargs)
     try:
@@ -497,7 +615,12 @@ def _run_prepare_hf(args: argparse.Namespace) -> None:
     from eval.hf import export_hf_dataset
 
     try:
-        dataset = export_hf_dataset(args.name, Path(args.out), config=args.config)
+        dataset = export_hf_dataset(
+            args.name,
+            Path(args.out),
+            config=args.config,
+            qrels_dataset_name=args.qrels_name,
+        )
     except ImportError as exc:
         raise SystemExit(
             "缺少 datasets 依赖，请先执行 make eval-install 或 pip install datasets"
@@ -512,8 +635,6 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.command in {"retrieve", "rag", "init-db"}:
-        _ensure_eval_db(args)
     if args.command in {"retrieve", "rag"}:
         _set_env(args)
     if args.command == "retrieve":

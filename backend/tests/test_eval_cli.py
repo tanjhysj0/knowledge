@@ -2,7 +2,14 @@
 import asyncio
 import json
 
-from eval.cli import _run_retrieve, build_parser
+import pytest
+
+from eval.cli import (
+    _load_embedding_profile,
+    _run_init_db,
+    _run_retrieve,
+    build_parser,
+)
 
 
 def test_retrieve_accepts_timeout_and_warmup():
@@ -39,6 +46,67 @@ def test_rag_command_requires_golden_dataset_and_real_llm_source():
     assert args.format == "golden"
     assert args.llm_config_db == "docqa"
     assert args.query_timeout_sec == 120.0
+
+
+def test_retrieve_accepts_embedding_profile_default():
+    args = build_parser().parse_args(
+        [
+            "retrieve",
+            "--dataset",
+            "tests/fixtures/eval/tiny_beir",
+            "--embedding-profile",
+            "default",
+            "--embedding-config-db",
+            "docqa",
+        ]
+    )
+
+    assert args.embedding_profile == "default"
+    assert args.embedding_config_db == "docqa"
+
+
+def test_embedding_profile_default_missing_stops(monkeypatch):
+    """库里没有默认词嵌入配置时必须停止，不能退回全局模型。"""
+
+    class _EmptyResult:
+        def scalars(self):
+            return self
+
+        def first(self):
+            return None
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc_info):
+            return False
+
+        async def execute(self, *args, **kwargs):
+            return _EmptyResult()
+
+    class _Engine:
+        async def dispose(self):
+            return None
+
+    monkeypatch.setattr(
+        "sqlalchemy.ext.asyncio.create_async_engine", lambda url: _Engine()
+    )
+    monkeypatch.setattr(
+        "sqlalchemy.ext.asyncio.AsyncSession", lambda engine: _Session()
+    )
+    args = build_parser().parse_args(
+        [
+            "retrieve",
+            "--dataset",
+            "tests/fixtures/eval/tiny_beir",
+            "--embedding-profile",
+            "default",
+        ]
+    )
+
+    with pytest.raises(SystemExit, match="默认词嵌入配置"):
+        asyncio.run(_load_embedding_profile(args))
 
 
 def test_retrieve_can_limit_to_queries_with_qrels_before_limit():
@@ -85,6 +153,48 @@ def test_qrels_filter_runs_before_limit(tmp_path, capsys):
     output = capsys.readouterr().out
     assert "queries:         1" in output
     assert "有 qrels 的 query: 1" in output
+
+
+def test_rag_command_accepts_embedding_profile():
+    """rag 也要能指定词嵌入配置，否则评测文档的 profile 为空、检索会退化。"""
+    args = build_parser().parse_args(
+        [
+            "rag",
+            "--dataset",
+            "tests/fixtures/eval/tiny_golden.json",
+            "--embedding-profile",
+            "default",
+            "--embedding-config-db",
+            "docqa",
+        ]
+    )
+
+    assert args.embedding_profile == "default"
+    assert args.embedding_config_db == "docqa"
+
+
+def test_init_db_falls_back_to_settings_connection(monkeypatch):
+    """未显式传连接参数时用 settings，避免回落到 localhost:5432。"""
+    captured = {}
+
+    class _Conn:
+        async def fetchval(self, *args):
+            return 1
+
+        async def close(self):
+            return None
+
+    async def _fake_connect(**kwargs):
+        captured.update(kwargs)
+        return _Conn()
+
+    monkeypatch.setattr("asyncpg.connect", _fake_connect)
+    args = build_parser().parse_args(["init-db"])
+
+    asyncio.run(_run_init_db(args))
+
+    assert captured["port"] == 55432
+    assert captured["database"] == "postgres"
 
 
 def test_qrels_filter_excludes_zero_relevance_golden_queries(tmp_path, capsys):

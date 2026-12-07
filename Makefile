@@ -96,7 +96,7 @@ eval-rag: eval-install
 eval-prepare-hf: eval-install
 	cd backend && .venv-eval/bin/python -m eval.cli prepare-hf $(EVAL_ARGS)
 
-# 创建独立评测数据库（默认 knowledge_eval）。
+# 在目标库执行内联迁移（默认业务库 docqa，评测语料以 source=eval 隔离）。
 eval-db:
 	cd backend && python3 -m eval.cli init-db $(EVAL_ARGS)
 

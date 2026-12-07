@@ -36,7 +36,9 @@ class DenseRetriever:
         # 线上默认降级；评测装配会开启严格模式以保留真实失败状态。
         self.strict = strict
         # 检索计划解析可注入（单测）；默认按小说记录的词嵌入配置分组。
-        self._plan_resolver = plan_resolver or resolve_query_embedding_plan
+        # 注入为 None 时在 _resolve_plan 里按当前 strict 动态调用，确保
+        # 评测后置开启 strict 也能生效。
+        self._plan_resolver = plan_resolver
         # 同一请求内多个子查询复用同一计划（provider 构造涉及密钥解析）。
         self._plan_cache: Dict[Tuple[int, ...], QueryPlan] = {}
 
@@ -105,13 +107,12 @@ class DenseRetriever:
         loop = asyncio.get_running_loop()
         try:
             plan = await self._resolve_plan(document_ids)
-        except Exception:  # noqa: BLE001 — 计划解析失败按全局模型降级
+        except Exception:  # noqa: BLE001 — 计划解析失败不降级全局模型
             if self.strict:
                 raise
-            try:
-                plan = [(get_embedding_provider(), document_ids)]
-            except Exception:  # noqa: BLE001 — provider 不可用（与旧行为一致）
-                return []
+            # 不降级到全局模型：文档向量与全局模型可能不在同一语义空间，
+            # 用错误模型生成 query 会污染召回。返回空，由 BM25 兜底。
+            return []
 
         operations = [
             loop.run_in_executor(
@@ -138,6 +139,12 @@ class DenseRetriever:
         cached = self._plan_cache.get(key)
         if cached is not None:
             return cached
-        plan = await self._plan_resolver(document_ids)
+        if self._plan_resolver is None:
+            # 默认按小说记录的词嵌入配置分组；strict 随实例当前状态生效。
+            plan = await resolve_query_embedding_plan(
+                document_ids, strict=self.strict
+            )
+        else:
+            plan = await self._plan_resolver(document_ids)
         self._plan_cache[key] = plan
         return plan

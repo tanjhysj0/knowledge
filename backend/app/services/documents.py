@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_session_maker
-from app.models.document import Document
+from app.models.document import DOCUMENT_SOURCE_USER, Document
 from app.models.schemas import DocumentResponse, PaginatedDocumentsResponse
 from app.services.chunker import TextChunker
 from app.services.embedding import EmbeddingProvider, get_embedding_provider
@@ -157,6 +157,8 @@ async def upload_document(
         # #63：上传落库即 pending/0，索引在后台继续。
         status="pending",
         progress=0,
+        # 前台用户上传文档，显式标记为 user（与离线评测语料区分）。
+        source=DOCUMENT_SOURCE_USER,
     )
     db.add(document)
     # flush 以生成 document.id（封面文件名 ``covers/{id}.{ext}`` 依赖它）
@@ -691,14 +693,21 @@ async def list_documents(
     # 前台书架只看到 ready 小说（#63）。
     ready_only = not all_statuses
 
-    count_stmt = select(func.count(Document.id))
+    # 离线评测语料（source=eval）不展示在任何前台/管理端列表，避免污染。
+    count_stmt = select(func.count(Document.id)).where(
+        Document.source == DOCUMENT_SOURCE_USER
+    )
     if ready_only:
         count_stmt = count_stmt.where(Document.status == "ready")
     count_result = await db.execute(count_stmt)
     total = count_result.scalar() or 0
 
     offset = (page - 1) * page_size
-    list_stmt = select(Document).order_by(Document.created_at.desc())
+    list_stmt = (
+        select(Document)
+        .where(Document.source == DOCUMENT_SOURCE_USER)
+        .order_by(Document.created_at.desc())
+    )
     if ready_only:
         list_stmt = list_stmt.where(Document.status == "ready")
     result = await db.execute(

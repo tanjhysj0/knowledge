@@ -10,6 +10,8 @@
 
 本次仅建立可复现基线，不设置硬性质量或性能门槛，不计算会掩盖样本不足的“综合分”。
 
+> 2026-12-07 起评测架构已变更：评测库合并入业务库 `docqa`、评测检索改走业务路径（按 `documents.embedding_profile_id` 解析模型）、配置失效时 fail-fast 停止，详见第 8 节。本节及第 2、4、7 节出现的 `knowledge_eval` 均为变更前的历史记录。
+
 ## 2. 实测环境
 
 | 项目 | 配置 |
@@ -197,3 +199,151 @@ timeout 600 env \
 - 时延包含本地 Docker/CPU、网络和模型服务状态影响，不能直接当作生产容量承诺。
 - 质量评分失败或缺参考答案时保留 `null` 和错误信息，不补 0；有效评分样本数必须与均值一起阅读。
 - 本次没有新的真实端到端质量结果，因此不能据此声称生成质量已提升。
+
+## 7. 小说小规模检索实测（2026-12-07）
+
+### 7.1 背景与变更
+
+用户将向量模型切换为「线上」（阿里云百炼兼容模式），不再使用本地 Infinity 容器中的 `BAAI/bge-m3`。线上检索链路按数据库 `embedding_profiles` 中每条文档的 `embedding_profile_id` 选择模型（建索引见 [documents.py](../backend/app/services/documents.py)、检索 query 向量见 [embedding_plan.py](../backend/app/services/retrieval/embedding_plan.py)），评测 CLI 原先只读取 `.env` 中的全局 provider，会与线上模型不一致。
+
+为此给评测 CLI 增加 `--embedding-profile`：
+
+- `default` 读取 `docqa` 库中 `is_default=true` 的词嵌入配置，解密其 API Key，用同一模型建索引与生成 query 向量；
+- 没有默认配置、Key 失效或端点报错时直接停止，不降级成其他模型；
+- manifest 记录 `embedding_profile_id`，换配置会拒绝复用旧索引，避免用错模型的旧向量冒充。
+
+> 记录一次阻塞：首次尝试时默认配置「阿里云 3 / text-embedding-v4」的 Key 只有 13 字符，DashScope 返回 401；按上述规则评测在预检阶段停止。用户随后删除无效配置并把可用的「阿里云 / qwen3.7-text-embedding」设为默认，本次实测即基于该默认配置。
+
+### 7.2 数据集
+
+公有领域英文小说，BEIR 格式，目录 `backend/eval_work/public-datasets/novel-smoke-20261207`：
+
+| 小说 | 来源 | 正文字符 | chunks |
+| --- | --- | ---: | ---: |
+| Pride and Prejudice | Gutenberg #1342 | 728,713 | 2,005 |
+| Frankenstein | Gutenberg #84 | 419,336 | 1,162 |
+
+- 切块用 `app.services.chunker.TextChunker(500, 50)`，共 3167 条 passage。
+- 24 条 query（每本 12 条），由真实 `deepseek-flash` 基于单条 chunk 生成，该 chunk 记为唯一正相关文档。
+- **qrels 为 LLM 合成**：每条 query 只有 1 个相关文档，且 query 与正样本源自同一段落，任务难度低于真实用户提问，指标偏乐观，仅用于小规模回归，不能与公开榜单对比。
+- 数据集元信息见 [metadata.json](../backend/eval_work/public-datasets/novel-smoke-20261207/metadata.json)。
+
+### 7.3 环境
+
+| 项目 | 配置 |
+| --- | --- |
+| 日期 | 2026-12-07（Asia/Shanghai） |
+| Embedding | 默认词嵌入配置「阿里云 / qwen3.7-text-embedding」，1024 维，DashScope 兼容模式 `https://dashscope.aliyuncs.com/compatible-mode/v1` |
+| 评测库 | `knowledge_eval`（vector 列 `vector(1024)`，与模型维度一致） |
+| 检索策略 | `dense`、`bm25`、`dense+bm25` |
+| 指标截断 | k=10 |
+| 单 query 超时 | 60 秒 |
+| 预热 | 每种策略 1 条；首次预热单列冷启动 |
+| 执行解释器 | `backend/.venv-eval`（含 `ir_measures`） |
+
+复现命令（在 `backend` 目录）：
+
+```bash
+timeout 1800 .venv-eval/bin/python -m eval.cli retrieve \
+  --format beir \
+  --dataset eval_work/public-datasets/novel-smoke-20261207 \
+  --embedding-profile default \
+  --strategies dense,bm25,dense+bm25 \
+  --k 10 --warmup 1 --query-timeout-sec 60 \
+  --with-qrels-only --save-per-query \
+  --output eval-results/novel-smoke-20261207
+```
+
+### 7.4 实测结果
+
+报告生成时间：2026-12-07T10:13:41Z。建索引 3167 条 passage 耗时 304.72 秒（约 0.096 秒/条），相比 12-06 进程内 bge-m3 的 ~1.85 秒/条快约一个数量级。
+
+| 策略 | Recall@10 | Precision@10 | MRR@10 | nDCG@10 | P50(ms) | P95(ms) | P99(ms) | max(ms) | 成功率 | 超时率 | 空结果率 | 冷启动(ms) | 总耗时(s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| dense | 0.8750 | 0.0875 | 0.7500 | 0.7812 | 273.9 | 360.4 | 366.2 | 366.6 | 100.0% | 0.0% | 0.0% | 240.4 | 7.06 |
+| bm25 | 1.0000 | 0.1000 | 0.9101 | 0.9313 | 83.3 | 230.1 | 344.0 | 370.8 | 100.0% | 0.0% | 0.0% | 104.3 | 2.58 |
+| dense+bm25 | 1.0000 | 0.1000 | 0.8833 | 0.8963 | 294.0 | 409.2 | 430.3 | 433.3 | 100.0% | 0.0% | 0.0% | 479.5 | 7.84 |
+
+可观察到的现象：
+
+- 24 条 query 中，纯 dense 有 3 条未把正样本排进 top10（Recall@10=0.875），BM25 与混合检索均全部命中。
+- BM25 在该合成集上 MRR/nDCG 最高，说明这些基于段落实体提问的 query 词面匹配很强；dense 与混合的 MRR 略低，但仍有 0.75/0.88。
+- 时延：BM25 中位 83ms 最低，dense 274ms（含远端 embedding 网络往返），混合 294ms；三策略无超时、无空结果、无未映射文档。
+
+原始报告：
+
+- [JSON 报告](../backend/eval-results/novel-smoke-20261207/report.json)（含逐 query 排序）
+- [Markdown 报告](../backend/eval-results/novel-smoke-20261207/report.md)
+- TREC run 文件：`backend/eval-results/novel-smoke-20261207/{dense,bm25,dense-bm25}.trec`
+
+### 7.5 本次限制
+
+- 仅 24 条 query、1 相关文档/query，且 query 由 LLM 从正样本段落生成，任务偏易，不能代表真实小说问答质量，也不能与 NovelQA 等榜单对比。
+- 默认模型是 `qwen3.7-text-embedding`（非此前的 text-embedding-v4）；线上不同文档可能用不同 profile 建索引，跨模型向量不兼容，检索时按文档的 `embedding_profile_id` 分组编码已由 [embedding_plan.py](../backend/app/services/retrieval/embedding_plan.py) 处理，本次评测只使用单一配置。
+- 未执行真实 RAG 端到端评测（回答生成 + TruLens 评审）；本节只覆盖检索层。
+- 时延受远端 DashScope 服务与本地网络状态影响，不是生产容量承诺。
+
+## 8. 评测架构变更：合并入业务库 + 模型一致性保证（2026-12-07）
+
+### 8.1 背景
+
+此前评测使用独立库 `knowledge_eval`，并通过注入固定 provider（`_fixed_plan`）生成 query 向量，**绕过了业务代码路径**。其后果：
+
+- 评测文档在评测库中 `embedding_profile_id` 为空，评测检索不读取 `documents.embedding_profile_id`，无法验证「建索引与检索用同一模型」这条核心保证；
+- 评测库的 `embedding_profiles` 为空（业务配置在 `docqa`），形成覆盖盲区，配置失效也不会暴露。
+
+### 8.2 变更内容
+
+1. **废弃独立评测库**：`knowledge_eval` 已删除；评测直接入库业务库 `docqa`，CLI `--postgres-db` 默认值改为 `docqa`，并移除了「库名需含 eval」的过时守卫（`--allow-non-eval-db` flag 一并删除）。
+2. **`documents.source` 隔离**：新增 `source` 列（`VARCHAR(20) NOT NULL DEFAULT 'user'`，带索引），由 `init_db()` 内联迁移 `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` 补齐，存量行回填为 `user`：
+   - 业务上传/重建的文档写 `source='user'`；
+   - 评测入库的文档写 `source='eval'`，并写入 `embedding_profile_id` 与 `embedding_model`。
+3. **前台隔离**：`list_documents`（列表与计数）与聊天检索的 `_filter_ready_document_ids` 均过滤 `source='user'`。评测文档不会出现在书架，也不会被用户会话检索到——即使前端误传评测文档 id，也会被二次过滤。
+4. **评测检索走业务路径**：去掉固定 provider 注入，评测 dense 检索调用 `resolve_query_embedding_plan(document_ids)`，按每条文档存储的 `embedding_profile_id` 解析模型并分组编码 query 向量，与建索引时一致；同模型余弦探针 ≈1.0。
+5. **配置失效立即停止（strict fail-fast）**：评测以 `strict=True` 调用计划解析；当某文档的 profile 不存在或不可用时，抛 `EmbeddingProfileResolutionError`，`run_queries` 在通用异常捕获前重新抛出，CLI 捕获后打印明确错误并以退出码 2 终止整次评测。不会静默降级到其他模型，也不会用错模型的旧向量冒充结果。非 strict（业务在线路径）仍保留「跳过 + BM25 兜底」，避免单个失效 profile 拖垮整个会话。
+6. **评测清理只动 `source='eval'`**：`delete_eval_documents` 先用 `id IN (...) AND source='eval'` 确认待删 id 确属评测文档，再删除对应行与向量，避免误删业务数据、防止 manifest 损坏。
+
+> 低优先级遗留：`_vector_dim()` 目前读全局 provider 的维度（1024），当前所有 profile 均为 1024 维所以结果正确，但维度的真值来源应是各 profile 本身；未在本次修改。
+
+### 8.3 端到端验证（2026-12-07）
+
+在业务库 `docqa` 上用 `tests/fixtures/eval/tiny_beir` 实跑 `--embedding-profile default`：
+
+- 入库 3 篇文档，`source='eval'` 且 `embedding_profile_id` 均为默认配置 `bdecf2e4`（阿里云 qwen3.7-text-embedding，1024 维），`embedding_model` 同步写入；业务文档（id 147/712，`source='user'`）数量与字段均不受影响；
+- dense 检索 Recall@10=1.0，证明 query 向量与建索引向量来自同一模型；
+- 篡改其中一篇评测文档的 `embedding_profile_id` 为不存在的 UUID 后重跑 `--no-reset`，评测在检索阶段停止，退出码 2，stderr 给出「配置已不存在或不可用」提示，未生成报告；恢复后正常；
+- 验证完成后按 `source='eval'` 清理了验证语料，业务库恢复为仅含业务文档。
+
+回归：`CI= make test` 全绿（后端 pytest 770 passed / 2 skipped；Playwright 105 passed）。新增单测覆盖 `source` 字段写入、strict 抛错行为与 CLI 退出码。
+
+### 8.4 全部评测命令实测（2026-12-07）
+
+迁移后逐条跑通 `Makefile` 里的 5 个评测目标，期间修复 3 个真实缺陷：
+
+| 目标 | 结果 |
+| --- | --- |
+| `make eval-smoke` | 94 passed；tiny_beir dry-run 校验通过 |
+| `make eval-retrieval` | novel-smoke 3167 chunks 入库 `docqa`，建索引 334 秒；三策略指标见下 |
+| `make eval-rag` | 真实 `deepseek-flash`，2 条 query 全部成功，质量三项 1.0000 |
+| `make eval-db` | 通过（修复端口回落问题后） |
+| `make eval-prepare-hf` | `BeIR/scifact` 导出 5183 corpus / 1109 queries |
+
+检索指标（`eval-results/novel-smoke-20261207-docqa`）：
+
+| 策略 | Recall@10 | MRR@10 | nDCG@10 | P50(ms) |
+| --- | ---: | ---: | ---: | ---: |
+| dense | 0.8750 | 0.7500 | 0.7812 | 278.7 |
+| bm25 | 1.0000 | 0.9101 | 0.9313 | 88.5 |
+| dense+bm25 | 1.0000 | 0.8833 | 0.8963 | 293.6 |
+
+三项指标与 7.4 节在 `knowledge_eval` 上的历史结果**逐位一致**，说明换库不改变检索行为。
+
+RAG 端到端（`eval-results/tiny-golden-rag-docqa-20261207`）：回答正确性 / Groundedness / 回答相关性均为 1.0000（各有 2 个有效样本），成功率 100%，总时延 P50 5746 ms、检索 P50 4894 ms、生成 P50 852 ms。样本极小，仅证明链路可用。
+
+本轮修复的缺陷：
+
+1. **`rag` 子命令缺 `--embedding-profile`**：此前 RAG 评测建索引时不写 `embedding_profile_id`，评测文档的 profile 为空，检索无法解析同款模型。现与 `retrieve` 对齐，支持指定配置并写入文档与报告。
+2. **`init-db` 忽略 `.env` 连接信息**：未显式传参时回落到 `localhost:5432`，而容器映射在 55432，命令直接失败。现未传参时取 `settings` 值。
+3. **`prepare-hf` 不支持 BEIR 官方布局**：`BeIR/scifact` 是 `corpus`/`queries` 两个 config 加独立 `BeIR/scifact-qrels` 数据集，旧实现只加载单个 config 且 `queries` 分片因带 `title` 列被误判成 corpus。现按分片名优先分类，并新增 `--qrels-name` 指定独立 qrels 数据集。
+
+回归：`CI= make test` 全绿（后端 776 passed / 2 skipped，Playwright 105 passed）。

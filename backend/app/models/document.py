@@ -2,12 +2,26 @@ from datetime import datetime
 from sqlalchemy import Column, ForeignKey, Index, Integer, String, DateTime, Text, text
 from app.core.database import Base
 
+# 文档来源标记：区分前台用户文档与离线评测语料。
+# 评测语料不展示在前台书架、不参与前台检索，仅用于离线指标评测。
+DOCUMENT_SOURCE_USER = "user"
+DOCUMENT_SOURCE_EVAL = "eval"
+
 
 class Document(Base):
     __tablename__ = "documents"
 
     id = Column(Integer, primary_key=True, index=True)
     filename = Column(String(255), nullable=False)
+    # 文档来源：user=前台用户上传；eval=离线评测语料。
+    # 默认 user，存量行回填 user；评测语料显式写 eval。
+    source = Column(
+        String(20),
+        nullable=False,
+        default=DOCUMENT_SOURCE_USER,
+        server_default=DOCUMENT_SOURCE_USER,
+        index=True,
+    )
     # #53：小说名（管理端表单必填；API 缺省时回退文件名去扩展名）。
     # nullable 保留存量记录兼容，展示层回退 ``filename``。
     title = Column(String(255), nullable=True)

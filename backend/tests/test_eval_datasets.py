@@ -14,7 +14,12 @@ from eval.datasets import (
     load_golden_dataset,
     write_beir_dataset,
 )
-from eval.hf import normalize_corpus_rows, normalize_qrels_rows, normalize_query_rows
+from eval.hf import (
+    _classify_split,
+    normalize_corpus_rows,
+    normalize_qrels_rows,
+    normalize_query_rows,
+)
 
 
 def _write_jsonl(path: Path, rows: list[dict]) -> None:
@@ -277,3 +282,25 @@ class TestHuggingFaceNormalization:
         ]
 
         assert normalize_qrels_rows(rows) == {"q1": {"d1": 2, "d2": 1}}
+
+
+class TestClassifySplit:
+    """BEIR 的 queries 分片也带 title，必须按分片名优先分类。"""
+
+    def test_queries_split_with_title_is_queries(self):
+        columns = {"_id", "text", "title"}
+
+        assert _classify_split(columns, "queries") == "queries"
+
+    def test_corpus_split_is_corpus(self):
+        columns = {"_id", "text", "title"}
+
+        assert _classify_split(columns, "corpus") == "corpus"
+
+    def test_qrels_columns_win(self):
+        columns = {"query-id", "corpus-id", "score"}
+
+        assert _classify_split(columns, "test") == "qrels"
+
+    def test_unknown_columns_return_none(self):
+        assert _classify_split({"foo"}, "misc") is None

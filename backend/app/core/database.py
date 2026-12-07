@@ -154,6 +154,17 @@ async def init_db():
                 "ALTER TABLE documents "
                 "ADD COLUMN IF NOT EXISTS embedding_profile_id VARCHAR(36)"
             )
+            # 文档来源标记：区分前台用户文档（user）与离线评测语料（eval）。
+            # 评测语料不展示、不参与前台检索；存量行回填为 user。
+            await conn.exec_driver_sql(
+                "ALTER TABLE documents "
+                "ADD COLUMN IF NOT EXISTS source VARCHAR(20) "
+                "NOT NULL DEFAULT 'user'"
+            )
+            await conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_documents_source "
+                "ON documents (source)"
+            )
             # #52：conversations 表补齐客户端隔离与小说绑定两列；
             # 存量会话 client_id 补齐为 'default'、document_id 保持 NULL。
             await conn.exec_driver_sql(

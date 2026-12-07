@@ -158,41 +158,93 @@ def _looks_like_qrels(columns: set[str], split_name: str) -> bool:
     )
 
 
+def _classify_split(columns: set[str], split_name: str) -> Optional[str]:
+    """判定分片属于 corpus / queries / qrels。
+
+    先按分片名强判，再用列名兜底：BEIR 的 ``queries`` 分片也可能带
+    ``title`` 列，若只看列名会被误判成 corpus。
+    """
+    name = split_name.lower()
+    if _looks_like_qrels(columns, split_name):
+        return "qrels"
+    if "quer" in name:
+        return "queries"
+    if "corpus" in name or "passage" in name:
+        return "corpus"
+    if _looks_like_corpus(columns, split_name):
+        return "corpus"
+    if _looks_like_queries(columns, split_name):
+        return "queries"
+    return None
+
+
 def export_hf_dataset(
     dataset_name: str,
     out_dir: Path,
     config: Optional[str] = None,
+    qrels_dataset_name: Optional[str] = None,
 ) -> EvalDataset:
     """从 HuggingFace 加载数据集并导出 BEIR 目录。
 
     适用于 MTEB/C-MTEB 风格的 ``corpus`` / ``queries`` / ``qrels``（或
     ``relevant_docs``）分片；无法识别时抛出带分片与列名的错误，提示用户
     手动导出为 BEIR 格式。
+
+    兼容两种布局：
+
+    * 分片式：一个 DatasetDict 内同时含 corpus/queries/qrels 分片；
+    * 配置式：``corpus`` 与 ``queries`` 是两个独立 config，qrels 另存于
+      ``<name>-qrels`` 数据集（BEIR 官方数据集即此形态，可用
+      ``qrels_dataset_name`` 指定）。
+
+    未指定 ``config`` 时会遍历该数据集的所有 config。
     """
     import datasets  # 延迟导入：只有 prepare-hf 命令需要
-
-    loaded = datasets.load_dataset(dataset_name, config)
-    if not hasattr(loaded, "keys"):
-        raise ValueError(
-            f"{dataset_name} 不是 DatasetDict，无法识别 corpus/queries/qrels 分片"
-        )
 
     corpus_rows: List[Mapping[str, Any]] = []
     query_rows: List[Mapping[str, Any]] = []
     qrels_rows: List[Mapping[str, Any]] = []
     split_info: List[str] = []
 
-    for split_name in loaded.keys():
-        split = loaded[split_name]
-        columns = set(split.column_names)
-        split_info.append(f"{split_name}: {sorted(columns)}")
-        rows = list(split)
-        if _looks_like_qrels(columns, split_name):
-            qrels_rows.extend(rows)
-        elif _looks_like_corpus(columns, split_name):
-            corpus_rows.extend(rows)
-        elif _looks_like_queries(columns, split_name):
-            query_rows.extend(rows)
+    def _collect(source: str, cfg: Optional[str]) -> None:
+        """加载一个 config，并按分片列名归类到 corpus/query/qrels。"""
+        loaded = datasets.load_dataset(source, cfg)
+        if not hasattr(loaded, "keys"):
+            raise ValueError(
+                f"{source} 不是 DatasetDict，无法识别 corpus/queries/qrels 分片"
+            )
+        for split_name in loaded.keys():
+            split = loaded[split_name]
+            columns = set(split.column_names)
+            split_info.append(f"{source}[{cfg}]/{split_name}: {sorted(columns)}")
+            kind = _classify_split(columns, split_name)
+            if kind is None:
+                continue
+            rows = list(split)
+            if kind == "qrels":
+                qrels_rows.extend(rows)
+            elif kind == "corpus":
+                corpus_rows.extend(rows)
+            else:
+                query_rows.extend(rows)
+
+    configs: Sequence[Optional[str]] = [config]
+    if config is None:
+        try:
+            detected = datasets.get_dataset_config_names(dataset_name)
+        except Exception:  # noqa: BLE001 — 无 config 的数据集回落为单次加载
+            detected = []
+        configs = detected or [None]
+    for cfg in configs:
+        _collect(dataset_name, cfg)
+
+    if qrels_dataset_name:
+        try:
+            qrels_configs = datasets.get_dataset_config_names(qrels_dataset_name)
+        except Exception:  # noqa: BLE001 — 同上下载失败时按单次加载尝试
+            qrels_configs = []
+        for cfg in qrels_configs or [None]:
+            _collect(qrels_dataset_name, cfg)
 
     if not corpus_rows or not query_rows or not qrels_rows:
         raise ValueError(

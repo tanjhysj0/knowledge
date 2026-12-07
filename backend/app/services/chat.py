@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
 from app.core.perf import elapsed_ms
-from app.models.document import ChatMessage, Document
+from app.models.document import DOCUMENT_SOURCE_USER, ChatMessage, Document
 from app.services import conversations as conversation_service
 from app.services.conversations import ConversationNotFoundError, touch_conversation
 from app.services.rag import RAGService
@@ -58,6 +58,9 @@ async def _filter_ready_document_ids(
         select(Document.id).where(
             Document.id.in_(document_ids),
             Document.status == "ready",
+            # 双保险：离线评测语料（source=eval）绝不参与前台检索，
+            # 即使前端误传其 id 也会被过滤掉。
+            Document.source == DOCUMENT_SOURCE_USER,
         )
     )
     return list(result.scalars().all())

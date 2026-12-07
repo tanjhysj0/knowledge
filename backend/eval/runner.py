@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
+from app.services.retrieval.embedding_plan import EmbeddingProfileResolutionError
 from app.services.retrieval.evidence import EvidencePack
 from app.services.retrieval.pipeline import HybridRetrievalPipeline
 from app.services.retrieval.planner import QueryPlan
@@ -148,7 +149,12 @@ def build_eval_retrievers(
     strategy_names: Sequence[str],
     available: Optional[Mapping[str, object]] = None,
 ) -> Dict[str, object]:
-    """按名称取检索器；``available`` 可注入（单测避免加载 embedding 模型）。"""
+    """按名称取检索器；``available`` 可注入（单测避免加载 embedding 模型）。
+
+    dense 检索走与线上完全相同的业务路径 ``resolve_query_embedding_plan``：
+    按文档记录的 ``embedding_profile_id`` 解析同款模型，保证建索引与检索
+    模型一致；strict 模式下配置失效会抛异常停止评测。
+    """
     names = list(dict.fromkeys(strategy_names))
     if not names:
         raise ValueError("至少需要一个检索策略")
@@ -207,6 +213,10 @@ async def run_queries(
                 empty=True,
                 error="检索超时；已等待底层任务结束",
             ), 0
+        except EmbeddingProfileResolutionError:
+            # 词嵌入配置失效：建索引与检索模型已不一致，继续评测无意义，
+            # 直接向上抛出让 CLI 停止整个测试（非单条失败）。
+            raise
         except Exception as exc:  # noqa: BLE001 — 单条失败不能中断整批评测
             return [], QueryRunRecord(
                 query_id=query.id,

@@ -7,8 +7,10 @@ from types import SimpleNamespace
 import pytest
 
 import eval.ingest as ingest_module
+from app.models.document import DOCUMENT_SOURCE_EVAL
 from eval.datasets import CorpusDoc, EvalDataset, EvalQuery
 from eval.ingest import (
+    _document_rows,
     dataset_slug,
     document_file_path,
     ingest_dataset,
@@ -50,6 +52,32 @@ class TestManifest:
 
     def test_read_missing_manifest_returns_none(self, tmp_path):
         assert read_manifest(tmp_path / "missing.json") is None
+
+
+class TestDocumentRows:
+    def test_marks_eval_source_and_records_profile(self):
+        """评测文档行必须标记 source=eval，并记录建索引所用的模型配置。"""
+        dataset = _dataset()
+        rows, mapping = _document_rows(
+            dataset,
+            "tiny-eval",
+            embedding_profile_id="profile-1",
+            embedding_model="text-embedding-v4",
+        )
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["source"] == DOCUMENT_SOURCE_EVAL
+        assert row["embedding_profile_id"] == "profile-1"
+        assert row["embedding_model"] == "text-embedding-v4"
+        assert mapping  # file_path → external_id 映射非空
+
+    def test_no_profile_falls_back_to_empty(self):
+        """未注入配置时，profile 字段留空（检索走全局 provider，与建索引一致）。"""
+        dataset = _dataset()
+        rows, _ = _document_rows(dataset, "tiny-eval")
+        assert rows[0]["source"] == DOCUMENT_SOURCE_EVAL
+        assert rows[0]["embedding_profile_id"] == ""
+        assert rows[0]["embedding_model"] == ""
 
 
 def _dataset() -> EvalDataset:
@@ -141,7 +169,11 @@ async def test_failed_reset_cleans_partial_rows_and_stale_manifest(
         return len(document_ids)
 
     async def insert_documents(
-        dataset, slug, external_to_document=None, document_to_external=None
+        dataset,
+        slug,
+        external_to_document=None,
+        document_to_external=None,
+        **kwargs,
     ):
         if external_to_document is not None:
             external_to_document["d1"] = 7
@@ -157,3 +189,64 @@ async def test_failed_reset_cleans_partial_rows_and_stale_manifest(
 
     assert deleted == [[6], [7]]
     assert not manifest_file.exists()
+
+
+@pytest.mark.asyncio
+async def test_manifest_profile_mismatch_blocks_reuse(tmp_path, monkeypatch):
+    """旧 manifest 属于某条词嵌入配置时，未指定配置的复用它必须被拒绝。"""
+    dataset = _dataset()
+    manifest_file = manifest_path(tmp_path, dataset.name)
+    _write_manifest(manifest_file, embedding_profile_id="old-profile")
+    monkeypatch.setattr("app.core.config.get_settings", _settings)
+    _stub_init_db(monkeypatch)
+
+    with pytest.raises(ValueError, match="embedding_profile_id"):
+        await ingest_dataset(dataset, tmp_path, reset=False)
+
+
+class _FakeProfileProvider:
+    """词嵌入配置构造出的远端 provider 替身。"""
+
+    model_name = "text-embedding-v4"
+    dim = 1024
+
+
+@pytest.mark.asyncio
+async def test_injected_profile_provider_is_recorded_in_manifest(
+    tmp_path, monkeypatch
+):
+    """注入词嵌入配置后，向量构建与 manifest 溯源都要用它。"""
+    dataset = _dataset()
+    monkeypatch.setattr("app.core.config.get_settings", _settings)
+    _stub_init_db(monkeypatch)
+    captured = {}
+
+    async def insert_documents(
+        dataset, slug, external_to_document, document_to_external, **kwargs
+    ):
+        external_to_document["d1"] = 7
+        document_to_external[7] = "d1"
+        captured["insert_kwargs"] = kwargs
+
+    async def insert_indexes(
+        dataset, external_to_document, batch_size, provider=None
+    ):
+        captured["provider"] = provider
+
+    monkeypatch.setattr(ingest_module, "_insert_documents", insert_documents)
+    monkeypatch.setattr(ingest_module, "_insert_indexes", insert_indexes)
+    provider = _FakeProfileProvider()
+
+    result = await ingest_dataset(
+        dataset, tmp_path, provider=provider, embedding_profile_id="profile-1"
+    )
+
+    assert captured["provider"] is provider
+    assert result.embedding_profile_id == "profile-1"
+    # 建索引所用的配置必须写进 documents 行，供检索路径按 profile 解析模型。
+    assert captured["insert_kwargs"]["embedding_profile_id"] == "profile-1"
+    assert captured["insert_kwargs"]["embedding_model"] == "text-embedding-v4"
+    manifest = read_manifest(manifest_path(tmp_path, dataset.name))
+    assert manifest["embedding_provider"] == "http"
+    assert manifest["embedding_model"] == "text-embedding-v4"
+    assert manifest["embedding_profile_id"] == "profile-1"
