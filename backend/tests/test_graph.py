@@ -8,6 +8,7 @@ import pytest
 from app.models.graph import GraphEntity, GraphRelation
 from app.services import documents as document_service
 from app.services.graph import (
+    GraphExtractionError,
     _dedupe_relations,
     _parse_triple_result,
     build_entity_rows,
@@ -61,10 +62,17 @@ class TestParseTripleResult:
         relations = _parse_triple_result(1, raw, _batch())
         assert len(relations) == 1
 
-    def test_invalid_payloads_return_empty(self):
-        assert _parse_triple_result(1, "", _batch()) == []
-        assert _parse_triple_result(1, "not json", _batch()) == []
-        assert _parse_triple_result(1, '{"triples": "x"}', _batch()) == []
+    def test_unparseable_payload_raises(self):
+        """整体不可解析视为抽取失败，必须抛错而不是静默返回空。"""
+        with pytest.raises(GraphExtractionError):
+            _parse_triple_result(1, "", _batch())
+        with pytest.raises(GraphExtractionError):
+            _parse_triple_result(1, "not json", _batch())
+        with pytest.raises(GraphExtractionError):
+            _parse_triple_result(1, '{"triples": "x"}', _batch())
+
+    def test_valid_json_with_bad_triples_is_legal_empty(self):
+        """合法 JSON 里单条三元组非法只跳过，不算失败。"""
         # 缺字段 / chunk 非 int / 字段为空串均被跳过
         assert _parse_triple_result(1, '{"triples": [{"subject": "x"}]}', _batch()) == []
         assert (
@@ -83,14 +91,18 @@ class TestParseTripleResult:
             )
             == []
         )
+        # 空 triples 数组也是合法空结果
+        assert _parse_triple_result(1, '{"triples": []}', _batch()) == []
 
 
 class TestExtractGraphTriples:
     @pytest.mark.asyncio
-    async def test_llm_not_configured_skips(self):
+    async def test_llm_not_configured_raises(self):
         # is_llm_configured 在函数内延迟 import，patch 目标在 app.services.llm。
-        with patch("app.services.llm.is_llm_configured", return_value=(False, None)):
-            assert await extract_graph_triples(1, ["c1"]) == []
+        with patch(
+            "app.services.llm.is_llm_configured", return_value=(False, "未配置")
+        ), pytest.raises(GraphExtractionError, match="LLM 未配置"):
+            await extract_graph_triples(1, ["c1"])
 
     @pytest.mark.asyncio
     async def test_injected_llm_extracts_triples(self):
@@ -107,11 +119,12 @@ class TestExtractGraphTriples:
         assert relations[0].content == "张三登场"
 
     @pytest.mark.asyncio
-    async def test_llm_failure_skips_batch(self):
-        """抽取失败静默降级：返回空列表，不抛异常。"""
+    async def test_llm_failure_raises(self):
+        """抽取失败必须上抛，由索引流程标记 failed。"""
         llm = MagicMock()
         llm.chat = AsyncMock(side_effect=RuntimeError("llm down"))
-        assert await extract_graph_triples(1, ["c1"], llm=llm) == []
+        with pytest.raises(GraphExtractionError, match="图谱抽取调用失败"):
+            await extract_graph_triples(1, ["c1"], llm=llm)
 
     @pytest.mark.asyncio
     async def test_mock_provider_returns_fixed_triples(self):
@@ -381,14 +394,14 @@ class TestDocumentLifecycleIntegration:
         assert mock_build.await_args.args[2] == ["c1", "c2"]
 
     @pytest.mark.asyncio
-    async def test_graph_build_failure_does_not_block_ready(self):
-        """抽取失败静默降级：文档仍 ready，不报错。"""
+    async def test_graph_build_failure_marks_document_failed(self):
+        """建图失败不再静默：文档标记 failed 并记录错误，可重试。"""
         doc = _make_doc()
         db = _FakeSession(rows=[doc])
 
         with patch(
             "app.services.graph.build_graph_indexes",
-            new=AsyncMock(side_effect=RuntimeError("graph down")),
+            new=AsyncMock(side_effect=GraphExtractionError("graph down")),
         ), patch(
             "app.services.retrieval.indexing.build_metadata_indexes", new=AsyncMock()
         ), ExitStack() as stack:
@@ -396,8 +409,8 @@ class TestDocumentLifecycleIntegration:
                 stack.enter_context(p)
             await document_service._process_document_index(db, document_id=5)
 
-        assert doc.status == "ready"
-        assert doc.error_message is None
+        assert doc.status == "failed"
+        assert "graph down" in (doc.error_message or "")
 
     @pytest.mark.asyncio
     async def test_e2e_mock_injects_mock_llm(self):

@@ -475,21 +475,17 @@ async def _process_document_index(
                 "metadata indexes for document %s failed: %s", document_id, exc
             )
 
-        # #80：图谱三元组抽取与写入。抽取失败静默降级：文档状态不受影响
-        # （仍 ready），图数据为空且不报错；E2E mock 下确定性可断言。
-        try:
-            from app.services.graph import build_graph_indexes
+        # #80：图谱三元组抽取与写入。建图是索引的必需环节：抽取失败必
+        # 须上抛（由外层标记 failed 并清理残留），否则图会静默缺失、界面
+        # 上却显示索引成功。
+        from app.services.graph import build_graph_indexes
 
-            llm = None
-            if e2e_mock:
-                from app.services.mock_llm import MockLLMProvider
+        llm = None
+        if e2e_mock:
+            from app.services.mock_llm import MockLLMProvider
 
-                llm = MockLLMProvider()
-            await build_graph_indexes(db, document_id, chunks, llm=llm)
-        except Exception as exc:  # noqa: BLE001 — 图构建失败不阻断 ready
-            logger.warning(
-                "graph indexes for document %s failed: %s", document_id, exc
-            )
+            llm = MockLLMProvider()
+        await build_graph_indexes(db, document_id, chunks, llm=llm)
     except Exception as exc:  # noqa: BLE001 — 任何阶段失败都转为 failed 状态
         await _mark_failed(db, document_id, exc)
         return
@@ -548,8 +544,8 @@ async def requeue_document_index(
 
     重置前尽力清理旧索引（向量、辅助索引、图谱），并清空
     ``error_message`` 与 ``chunk_count``；``embedding_profile_id`` 为本次
-    重建所选的词嵌入配置（None 表示沿用系统当前模型），立即落库以便列表
-    在 pending 阶段展示目标模型。
+    重建所选的词嵌入配置，立即落库以便列表在 pending 阶段展示目标模型。
+    不指定配置时沿用该小说已有配置，避免重建把模型清成全局默认。
     """
     document = await _load_document(db, document_id)
     if document is None:
@@ -568,7 +564,10 @@ async def requeue_document_index(
     document.progress = 0
     document.error_message = None
     document.chunk_count = 0
-    document.embedding_profile_id = embedding_profile_id
+    # 未指定配置时保留原配置：清空会让重建悄悄切到全局模型，导致同一本
+    # 小说的向量模型与记录不一致。
+    if embedding_profile_id:
+        document.embedding_profile_id = embedding_profile_id
     await db.commit()
     await db.refresh(document)
 

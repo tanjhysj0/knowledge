@@ -592,6 +592,11 @@ class TestProcessDocumentIndex:
             document_service.VectorStoreService, "save_document_text"
         ) as mock_save_text, patch.object(
             document_service.VectorStoreService, "__init__", return_value=None
+        ), patch(
+            # 建图是索引必需环节：单测短路真实 LLM 抽取。
+            "app.services.graph.build_graph_indexes", new=AsyncMock()
+        ), patch(
+            "app.services.retrieval.indexing.build_metadata_indexes", new=AsyncMock()
         ):
             mock_provider = MagicMock()
             mock_provider.model_name = "test-embedding"
@@ -778,6 +783,20 @@ class TestRequeueDocumentIndex:
         # 重试前清理失败残留（半写入的向量条目），避免重复数据。
         mock_cleanup.assert_called_once_with(5)
         assert db.commits >= 1
+
+    @pytest.mark.asyncio
+    async def test_rebuild_without_profile_keeps_existing_config(self):
+        """不指定配置时沿用原配置，避免重建把模型悄悄切到全局默认。"""
+        doc = _make_doc(status="ready", progress=100, chunk_count=8)
+        doc.embedding_profile_id = "profile-old"
+        db = _FakeAsyncSession(scalar_value=0, rows=[doc])
+
+        with patch.object(document_service, "_delete_vectors_quietly"), patch(
+            "app.services.retrieval.indexing.clear_metadata_indexes", new=AsyncMock()
+        ), patch("app.services.graph.clear_graph_indexes", new=AsyncMock()):
+            await requeue_document_index(db, document_id=5)
+
+        assert doc.embedding_profile_id == "profile-old"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("status", ["ready", "pending"])
@@ -1022,6 +1041,10 @@ class TestProcessDocumentIndexEntry:
             document_service.VectorStoreService, "save_document_text"
         ), patch.object(
             document_service.VectorStoreService, "__init__", return_value=None
+        ), patch(
+            "app.services.graph.build_graph_indexes", new=AsyncMock()
+        ), patch(
+            "app.services.retrieval.indexing.build_metadata_indexes", new=AsyncMock()
         ):
             mock_provider = MagicMock()
             mock_provider.embed_texts = MagicMock(return_value=[[0.1]])

@@ -1,7 +1,8 @@
 """#80：GraphRAG 图谱构建——LLM 三元组抽取与图谱索引写入/查询。
 
-抽取复用 LLM 服务 ``chat`` 接口；LLM 未配置或调用失败时静默降级
-（返回空图，不阻断文档状态流转，与 #66 事件抽取契约一致）。
+建图是索引流程的必需部分：LLM 未配置、调用失败或输出不可解析时抛
+:class:`GraphExtractionError`，由上传/重建流程标记文档 ``failed``，让图缺失
+可见且可重试。抽取成功但确实没有三元组属于合法空结果，不算失败。
 
 写入幂等：构建前先清后建；查询接口（一跳邻居 / 按文档查 / 写入三元组）
 供测试与后续检索器使用。
@@ -17,6 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.graph import GraphEntity, GraphRelation
 
 logger = logging.getLogger(__name__)
+
+
+class GraphExtractionError(RuntimeError):
+    """图谱三元组抽取失败：LLM 未配置、调用失败或输出不可解析。"""
+
 
 # prompt 任务标记：MockLLMProvider 靠它返回确定性的 E2E 三元组。
 EXTRACT_TRIPLES_MARKER = "[EXTRACT_TRIPLES]"
@@ -35,17 +41,19 @@ async def extract_graph_triples(
     chunks: List[str],
     llm=None,
 ) -> List[GraphRelation]:
-    """LLM 抽取实体关系三元组；LLM 未配置/调用失败返回空列表（静默降级）。
+    """LLM 抽取实体关系三元组；任何失败都抛 :class:`GraphExtractionError`。
 
-    ``llm`` 缺省时经 provider 工厂解析（LLM 未配置直接跳过）；注入时
-    直接使用（单测 / E2E mock 走此路径）。
+    ``llm`` 缺省时经 provider 工厂解析；LLM 未配置视为硬错误而不是跳过——
+    否则图会静默缺失且无人感知。
     """
     if llm is None:
         from app.services.llm import get_llm_provider, is_llm_configured
 
-        if not is_llm_configured()[0]:
-            logger.info("LLM 未配置：跳过图谱抽取（document %s）", document_id)
-            return []
+        configured, reason = is_llm_configured()
+        if not configured:
+            raise GraphExtractionError(
+                f"LLM 未配置，无法抽取图谱三元组（document {document_id}）：{reason}"
+            )
         llm = get_llm_provider(None)
 
     relations: List[GraphRelation] = []
@@ -69,9 +77,12 @@ async def extract_graph_triples(
             raw = await llm.chat(
                 messages=[{"role": "user", "content": prompt}], temperature=0.1
             )
-            relations.extend(_parse_triple_result(document_id, raw, batch))
-        except Exception as exc:  # noqa: BLE001 — 抽取失败跳过该批，不阻断
-            logger.warning("图谱抽取失败（document %s）：%s", document_id, exc)
+        except Exception as exc:  # noqa: BLE001 — 统一转为可感知的抽取失败
+            raise GraphExtractionError(
+                f"图谱抽取调用失败（document {document_id}, "
+                f"chunk {batch_start} 起）：{exc}"
+            ) from exc
+        relations.extend(_parse_triple_result(document_id, raw, batch))
     return relations
 
 
@@ -80,17 +91,27 @@ def _parse_triple_result(
     raw: str,
     batch: List[Tuple[int, str]],
 ) -> List[GraphRelation]:
-    """解析 LLM 抽取输出；非法输入返回空列表（静默降级）。"""
+    """解析 LLM 抽取输出；整体不可解析视为失败，单条三元组非法则跳过。
+
+    「合法 JSON 但 triples 为空」是合法空结果，返回空列表。
+    """
     match = re.search(r"\{.*\}", raw.strip(), re.DOTALL) if raw else None
     if not match:
-        return []
+        raise GraphExtractionError(
+            f"图谱抽取输出不含 JSON（document {document_id}）：{str(raw)[:200]}"
+        )
     try:
         payload = json.loads(match.group(0))
-    except (json.JSONDecodeError, TypeError):
-        return []
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise GraphExtractionError(
+            f"图谱抽取输出不是合法 JSON（document {document_id}）：{exc}"
+        ) from exc
     triples = payload.get("triples")
     if not isinstance(triples, list):
-        return []
+        raise GraphExtractionError(
+            f"图谱抽取输出缺少 triples 数组（document {document_id}）："
+            f"{str(payload)[:200]}"
+        )
     relations: List[GraphRelation] = []
     for triple in triples:
         if not isinstance(triple, dict):
@@ -175,8 +196,8 @@ async def build_graph_indexes(
 ) -> None:
     """构建图谱索引（幂等：先清后建）。
 
-    抽取为空（LLM 未配置/失败/无三元组）时图数据保持为空且不报错——
-    文档状态流转不受影响（抽取失败静默降级）。
+    抽取失败抛 :class:`GraphExtractionError`，由调用方处理；抽取成功但没有
+    三元组属于合法空结果（该文档确实无实体关系可抽），图数据保持为空。
     """
     await clear_graph_indexes(db, document_id)
     relations = _dedupe_relations(
