@@ -4,10 +4,11 @@
 一律吞掉返回空列表（单路降级不阻断整体问答）。
 """
 import asyncio
-from typing import List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
-from app.services.embedding import get_embedding_provider
+from app.services.embedding import EmbeddingProvider, get_embedding_provider
 from app.services.retrieval import RetrievalHit
+from app.services.retrieval.embedding_plan import QueryPlan, resolve_query_embedding_plan
 from app.services.vector_store import VectorStoreService
 
 # 迁移自 rag.RETRIEVAL_SCORE_THRESHOLD：向量存储对 COSINE 检索返回的
@@ -26,23 +27,31 @@ class DenseRetriever:
         self,
         vector_store: Optional[VectorStoreService] = None,
         strict: bool = False,
+        plan_resolver: Optional[
+            Callable[[Optional[List[int]]], "QueryPlan"]
+        ] = None,
     ):
         # 底层存储可注入（单测 mock）；默认每次构造新实例与旧行为一致。
         self._vector_store = vector_store or VectorStoreService()
         # 线上默认降级；评测装配会开启严格模式以保留真实失败状态。
         self.strict = strict
+        # 检索计划解析可注入（单测）；默认按小说记录的词嵌入配置分组。
+        self._plan_resolver = plan_resolver or resolve_query_embedding_plan
+        # 同一请求内多个子查询复用同一计划（provider 构造涉及密钥解析）。
+        self._plan_cache: Dict[Tuple[int, ...], QueryPlan] = {}
 
     def _search_sync(
         self,
         query: str,
         document_ids: Optional[List[int]],
         top_k: int,
+        provider: Optional[EmbeddingProvider] = None,
     ) -> List[RetrievalHit]:
         if not query or not query.strip():
             return []
 
         try:
-            provider = get_embedding_provider()
+            provider = provider or get_embedding_provider()
             # mock provider 短路：零向量在 COSINE 检索下会误命中。
             # 严格 ``is True`` 判断，避免 MagicMock 真值在单测里误短路。
             if getattr(provider, "is_mock", False) is True:
@@ -89,14 +98,46 @@ class DenseRetriever:
         document_ids: Optional[List[int]] = None,
         top_k: int = 5,
     ) -> List[RetrievalHit]:
-        """异步检索；取消时等待已启动的同步线程结束，避免隐藏并发。"""
+        """按小说记录的词嵌入模型分组检索，合并后取相似度最高的 top_k。
+
+        取消时等待已启动的同步线程结束，避免隐藏并发。
+        """
         loop = asyncio.get_running_loop()
-        operation = loop.run_in_executor(
-            None, self._search_sync, query, document_ids, top_k
-        )
         try:
-            return await asyncio.shield(operation)
+            plan = await self._resolve_plan(document_ids)
+        except Exception:  # noqa: BLE001 — 计划解析失败按全局模型降级
+            if self.strict:
+                raise
+            try:
+                plan = [(get_embedding_provider(), document_ids)]
+            except Exception:  # noqa: BLE001 — provider 不可用（与旧行为一致）
+                return []
+
+        operations = [
+            loop.run_in_executor(
+                None, self._search_sync, query, ids, top_k, provider
+            )
+            for provider, ids in plan
+        ]
+        try:
+            groups = await asyncio.shield(asyncio.gather(*operations))
         except asyncio.CancelledError:
             # 已运行的线程无法强制取消，先排空再把取消传播给上层。
-            await asyncio.gather(operation, return_exceptions=True)
+            await asyncio.gather(*operations, return_exceptions=True)
             raise
+
+        hits = [hit for group in groups for hit in group]
+        hits.sort(key=lambda item: item.score, reverse=True)
+        return hits[:top_k]
+
+    async def _resolve_plan(
+        self, document_ids: Optional[List[int]]
+    ) -> QueryPlan:
+        """解析并缓存检索计划（同一实例 = 同一次问答请求）。"""
+        key = tuple(document_ids or ())
+        cached = self._plan_cache.get(key)
+        if cached is not None:
+            return cached
+        plan = await self._plan_resolver(document_ids)
+        self._plan_cache[key] = plan
+        return plan

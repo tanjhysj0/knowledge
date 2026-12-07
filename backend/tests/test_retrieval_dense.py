@@ -13,8 +13,18 @@ import pytest
 from app.services.retrieval.dense import SCORE_THRESHOLD, DenseRetriever
 
 
-def _retriever(vector_store) -> DenseRetriever:
-    return DenseRetriever(vector_store=vector_store)
+def _retriever(vector_store, plan_resolver=None) -> DenseRetriever:
+    return DenseRetriever(
+        vector_store=vector_store,
+        plan_resolver=plan_resolver or _global_plan,
+    )
+
+
+async def _global_plan(document_ids):
+    """测试用默认计划：沿用全局 provider（不访问数据库）。"""
+    from app.services.retrieval import dense
+
+    return [(dense.get_embedding_provider(), document_ids)]
 
 
 def _provider(vectors=None, is_mock=False):
@@ -117,6 +127,29 @@ class TestDenseRetriever:
             hits = await _retriever(store).retrieve("Q", None)
         assert hits == []
         store.search.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_groups_by_models_and_merges_hits_by_score(self):
+        """多本小说用不同词嵌入模型时分组检索，合并后按相似度截断。"""
+        store = MagicMock()
+        provider_a = _provider()
+        provider_b = _provider()
+
+        async def plan(document_ids):
+            return [(provider_a, [1]), (provider_b, [2])]
+
+        store.search = MagicMock(
+            side_effect=[
+                [{"document_id": 1, "chunk_index": 0, "content": "a", "distance": 0.6}],
+                [{"document_id": 2, "chunk_index": 0, "content": "b", "distance": 0.9}],
+            ]
+        )
+
+        hits = await _retriever(store, plan).retrieve("Q", [1, 2], top_k=1)
+
+        assert [hit.document_id for hit in hits] == [2]
+        provider_a.embed_texts.assert_called_once_with(["Q"])
+        provider_b.embed_texts.assert_called_once_with(["Q"])
 
     @pytest.mark.asyncio
     async def test_empty_query_returns_empty(self):

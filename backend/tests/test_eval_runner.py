@@ -167,8 +167,13 @@ class TestRunQueries:
         retriever = DenseRetriever(vector_store=MagicMock())
         pipeline = _pipeline(retriever)
 
+        # 检索侧 provider 由 embedding_plan 解析（按小说词嵌入配置）；
+        # 计划解析失败后回退全局 provider 仍失败，异常必须向上暴露。
         with patch(
-            "app.services.retrieval.dense.get_embedding_provider",
+            "app.services.retrieval.embedding_plan.get_session_maker",
+            side_effect=RuntimeError("db down"),
+        ), patch(
+            "app.services.retrieval.embedding_plan.get_embedding_provider",
             side_effect=RuntimeError("embedding down"),
         ):
             result = await run_queries(
