@@ -74,7 +74,8 @@ class _FakeAsyncSession:
     """
 
     def __init__(self, *, history=None, conversations=None,
-                 missing_conversation_ids=None, ready_document_ids=None):
+                 missing_conversation_ids=None, ready_document_ids=None,
+                 documents_without_model=None):
         self.added: list = []
         self.commits = 0
         self.rollbacks = 0
@@ -83,6 +84,8 @@ class _FakeAsyncSession:
         self._conversations = conversations or []
         self._missing_conv_ids = set(missing_conversation_ids or [])
         self._ready_document_ids = ready_document_ids or []
+        # 未记录词嵌入模型（embedding_model 为空）的小说 id
+        self._documents_without_model = documents_without_model or []
         self._next_id = 1
 
     def add(self, obj):
@@ -143,6 +146,11 @@ class _FakeAsyncSession:
                 return _FakeExecuteResult(value=None)
             # #63：documents 表查询——仅返回 ready 状态的小说 id（标量）
             if "from documents" in sql:
+                if "embedding_model" in sql:
+                    # 对话前置校验：查询未记录词嵌入模型的小说
+                    return _FakeExecuteResult(
+                        rows=list(self._documents_without_model)
+                    )
                 return _FakeExecuteResult(rows=list(self._ready_document_ids))
         return _FakeExecuteResult(rows=[])
 
@@ -795,3 +803,42 @@ class TestTouchConversationOnWrite:
         assert args[0] is db
         assert args[1] == 51
         assert kwargs.get("delta") == 2
+
+
+class TestEmbeddingGuard:
+    """未记录词嵌入模型的小说必须阻断对话（提示先重建索引）。"""
+
+    @pytest.mark.asyncio
+    async def test_ask_blocks_documents_without_embedding_model(self):
+        db = _FakeAsyncSession(
+            conversations=[SimpleNamespace(id=60, message_count=0)],
+            ready_document_ids=[1],
+            documents_without_model=[1],
+        )
+
+        with patch.object(RAGService, "aretrieve", new=AsyncMock()) as retrieve:
+            with pytest.raises(chat_service.DocumentEmbeddingNotReadyError):
+                await ask(
+                    question="Q", document_ids=[1], conversation_id=60, db=db
+                )
+
+        retrieve.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_stream_answer_blocks_documents_without_embedding_model(self):
+        db = _FakeAsyncSession(
+            conversations=[SimpleNamespace(id=61, message_count=0)],
+            ready_document_ids=[1],
+            documents_without_model=[1],
+        )
+
+        with patch.object(RAGService, "aretrieve", new=AsyncMock()) as retrieve:
+            events = await _collect_sse_dicts(
+                stream_answer(
+                    question="Q", document_ids=[1], conversation_id=61, db=db
+                )
+            )
+
+        assert [event for event, _ in events] == ["error"]
+        assert "重建索引" in events[0][1]["error"]
+        retrieve.assert_not_awaited()

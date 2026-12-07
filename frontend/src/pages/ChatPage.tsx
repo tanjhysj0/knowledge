@@ -85,6 +85,13 @@ export default function ChatPage() {
       ? documents.find((d) => d.id === activeConv.document_id) ?? null
       : null;
   const contextLabel = boundDoc ? `基于《${getDisplayTitle(boundDoc)}》回答` : null;
+  // 存量小说未记录词嵌入模型：无法确定检索模型，阻止对话并提示重建索引。
+  const embeddingBlocked = boundDoc != null && !boundDoc.embedding_model;
+
+  const handleSend = () => {
+    if (embeddingBlocked) return;
+    send();
+  };
 
   return (
     <div className="chat-layout">
@@ -150,14 +157,35 @@ export default function ChatPage() {
           </div>
         )}
 
+        {/* 小说未记录词嵌入模型：阻止对话，引导到小说管理重建索引 */}
+        {embeddingBlocked && (
+          <div
+            className="llm-error-banner"
+            data-testid="embedding-not-ready-banner"
+            role="alert"
+          >
+            <span className="llm-error-banner-text">
+              该小说尚未记录词嵌入模型，请先在小说管理中重建索引后再对话。
+            </span>
+            <Link
+              to="/admin"
+              className="llm-error-banner-link"
+              data-testid="embedding-not-ready-link"
+            >
+              去小说管理
+            </Link>
+          </div>
+        )}
+
         {/* #61：输入区抽为子组件（自适应高度 / 快捷键 / 上下文指示） */}
         <InputArea
           input={input}
           onChange={setInput}
-          onSend={send}
+          onSend={handleSend}
           isLoading={isLoading}
           activeConvId={activeConvId}
           contextLabel={contextLabel}
+          blocked={embeddingBlocked}
         />
       </div>
     </div>

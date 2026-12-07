@@ -17,7 +17,7 @@ v1 路由在接入层显式传入全量六路检索策略白名单（:data:`CHAT
 流式先产 ``event: error``（带 ``reason``）再 ``event: done``。
 #77：503 拒绝形状抽到 :mod:`app.api.chat_common`，v1 / v2 共用。
 """
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sse_starlette.sse import EventSourceResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -63,9 +63,10 @@ async def chat(
         )
     except ConversationNotFoundError as exc:
         # #36：会话不存在 → 404（之前会写入孤儿消息）
-        from fastapi import HTTPException
-
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except chat_service.DocumentEmbeddingNotReadyError as exc:
+        # 小说未记录词嵌入模型：409 提示先重建索引，不检索、不写库。
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return ChatResponse(message=result["answer"], sources=result["sources"])
 
 

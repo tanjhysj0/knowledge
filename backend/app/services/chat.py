@@ -9,7 +9,7 @@ import logging
 import time
 from typing import AsyncIterator, Dict, List, Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
@@ -25,6 +25,16 @@ logger = logging.getLogger(__name__)
 
 class ChatServiceError(Exception):
     """聊天应用服务异常基类。"""
+
+
+class DocumentEmbeddingNotReadyError(ChatServiceError):
+    """小说尚未记录词嵌入模型，需要先重建索引（阻止对话）。"""
+
+
+# 未记录模型时的统一提示：引导到小说管理重建索引。
+EMBEDDING_NOT_READY_MESSAGE = (
+    "该小说尚未记录词嵌入模型，请先在小说管理中重建索引后再对话"
+)
 
 
 def _join_doc_ids(document_ids: List[int]) -> str | None:
@@ -51,6 +61,29 @@ async def _filter_ready_document_ids(
         )
     )
     return list(result.scalars().all())
+
+
+async def _ensure_documents_embedding_ready(
+    db: AsyncSession, document_ids: List[int]
+) -> None:
+    """小说必须已记录词嵌入模型，否则阻止对话。
+
+    检索时按小说记录的模型生成 query 向量；未记录模型的存量小说无法
+    确定使用哪个模型，故不检索、直接提示先到小说管理重建索引。
+    """
+    if not document_ids:
+        return
+    result = await db.execute(
+        select(Document.id).where(
+            Document.id.in_(document_ids),
+            or_(
+                Document.embedding_model.is_(None),
+                Document.embedding_model == "",
+            ),
+        )
+    )
+    if result.scalars().all():
+        raise DocumentEmbeddingNotReadyError(EMBEDDING_NOT_READY_MESSAGE)
 
 
 async def _ensure_conversation(db: AsyncSession, conversation_id: int) -> None:
@@ -116,11 +149,14 @@ async def ask(
 
     rag_service = RAGService(request=request)
     # 先检索：拿 sources 与 prompt 构造依据（#32 + #33）；
-    # #63：未 ready 的小说不参与检索。
+    # #63：未 ready 的小说不参与检索；
+    # 未记录词嵌入模型的小说阻止对话（提示先重建索引）。
+    ready_ids = await _filter_ready_document_ids(db, document_ids)
+    await _ensure_documents_embedding_ready(db, ready_ids)
     retrieve_start = time.perf_counter()
     search_results = await rag_service.aretrieve(
         question=question,
-        document_ids=await _filter_ready_document_ids(db, document_ids),
+        document_ids=ready_ids,
         history=history,
         strategies=strategies,
     )
@@ -220,13 +256,16 @@ async def stream_answer(
 
         rag_service = RAGService(request=request)
         # 先检索拿 sources + prompt 构造依据（#32 + #33）；
-        # #63：未 ready 的小说不参与检索。
+        # #63：未 ready 的小说不参与检索；
+        # 未记录词嵌入模型的小说阻止对话（提示先重建索引）。
         # #66：aretrieve 内部跑混合检索管线（planner → 六路 → fusion →
         # rerank → 证据循环），契约不变。
+        ready_ids = await _filter_ready_document_ids(db, document_ids)
+        await _ensure_documents_embedding_ready(db, ready_ids)
         retrieve_start = time.perf_counter()
         search_results = await rag_service.aretrieve(
             question=question,
-            document_ids=await _filter_ready_document_ids(db, document_ids),
+            document_ids=ready_ids,
             # #66：当前问题之前的历史（context_messages 末尾刚 append 了
             # 当前问题，切掉后传给 planner 做多轮指代消解）。
             history=context_messages[:-1],

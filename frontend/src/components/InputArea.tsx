@@ -12,6 +12,8 @@ interface InputAreaProps {
   isLoading: boolean;
   activeConvId: number | null;
   contextLabel: string | null;
+  // 小说未记录词嵌入模型时禁用输入（需先重建索引）
+  blocked?: boolean;
 }
 
 export default function InputArea({
@@ -21,6 +23,7 @@ export default function InputArea({
   isLoading,
   activeConvId,
   contextLabel,
+  blocked = false,
 }: InputAreaProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -54,16 +57,18 @@ export default function InputArea({
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={
-            activeConvId === null
-              ? '从首页选择一本小说开始讨论'
-              : '输入问题... (Enter 发送，Shift+Enter 换行)'
+            blocked
+              ? '请先在小说管理中重建索引后再对话'
+              : activeConvId === null
+                ? '从首页选择一本小说开始讨论'
+                : '输入问题... (Enter 发送，Shift+Enter 换行)'
           }
           rows={1}
-          disabled={isLoading || activeConvId === null}
+          disabled={isLoading || activeConvId === null || blocked}
         />
         <button
           onClick={onSend}
-          disabled={isLoading || !input.trim() || activeConvId === null}
+          disabled={isLoading || !input.trim() || activeConvId === null || blocked}
         >
           {isLoading ? '发送中...' : '发送'}
         </button>
