@@ -1,14 +1,12 @@
 /**
  * #45 preflight 拒绝路径契约测试（前置 project：先于主套件跑完）。
  *
- * 该用例短暂清空默认模型 api_key 触发 preflight 拒绝（删除 X-E2E-Test
- * 头后走真实 preflight），并在 finally 配回 dummy key。之所以拆成独立
- * project（playwright.config 的 dependencies）：主套件 fullyParallel
- * 全并行且共享后端 DB，任何「清空 key」的窗口都会随机打挂并行聊天
- * 测试；前置 project 串行先跑完并恢复 key，主套件期间 key 恒非空。
+ * 临时新增一条「未配置」默认模型（environment 指向未设置的变量）触发
+ * preflight 拒绝（删除 X-E2E-Test 头后走真实 preflight），测完删除临时
+ * 记录并恢复原默认——**不删除、不改写任何既有配置及其密钥**。
  */
 import { test, expect } from './helpers/cleanup';
-import { clearDefaultApiKey, ensureDefaultModelKey } from './helpers/cleanup';
+import { useTemporaryUnconfiguredModel } from './helpers/cleanup';
 
 async function createConversation(page: any): Promise<number> {
   const result = await page.evaluate(async () => {
@@ -58,9 +56,8 @@ function parseSseEvents(body: string): { event: string; data: unknown }[] {
 test('POST /api/v1/chat/stream 错误路径应返回 event: error 且 data 含 error 字符串', async ({ page }) => {
   test.setTimeout(30_000);
 
-  // 清空默认模型 api_key（本机配置了真实 key 时 preflight 会放行，需主动
-  // 清空才能稳定触发拒绝）。finally 配回 dummy key，主套件并行期间恒非空。
-  await clearDefaultApiKey();
+  // 临时把默认模型切到「未配置」态（仅新增临时记录，不碰既有配置）。
+  const restoreDefault = await useTemporaryUnconfiguredModel();
   try {
     await page.goto('/');
     await page.waitForLoadState('networkidle').catch(() => {});
@@ -86,7 +83,7 @@ test('POST /api/v1/chat/stream 错误路径应返回 event: error 且 data 含 e
     // 错误路径不应该有 message 事件（#45 preflight 会以 done 收尾）
     expect(events.filter((item) => item.event === 'message').length).toBe(0);
   } finally {
-    // 无论断言成败都配回 dummy key，保证主套件启动时 preflight 可通过。
-    await ensureDefaultModelKey();
+    // 恢复原默认并删除临时记录（既有配置与密钥全程不动）。
+    await restoreDefault();
   }
 });

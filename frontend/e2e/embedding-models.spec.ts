@@ -95,8 +95,16 @@ cleanupTest.describe('词嵌入配置管理', () => {
       'text-embedding-v4',
     );
 
+    const saveResponse = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/embedding-profiles') &&
+        res.request().method() === 'POST',
+    );
     await page.locator('[data-testid="save-profile-button"]').click();
-    await expect(rowWithModel(page, 'text-embedding-v4')).toBeVisible();
+    expect((await saveResponse).ok()).toBeTruthy();
+
+    // 同模型可能已有其他配置，列表断言取第一条匹配行（避免 strict 冲突）。
+    await expect(rowWithModel(page, 'text-embedding-v4').first()).toBeVisible();
   });
 
   cleanupTest('无向量列表接口的服务商只手工输入且不发送拉取请求', async ({ page }) => {

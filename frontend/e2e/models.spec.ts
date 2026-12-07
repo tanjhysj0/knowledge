@@ -154,17 +154,19 @@ cleanupTest.describe('模型配置页（对齐 Euler ModelProfiles）', () => {
     await expect(rowWithModel(page, target)).toHaveCount(0, { timeout: 5_000 });
   });
 
-  cleanupTest('列表为空时展示空态提示', async ({ page, request }) => {
-    // 清空全部配置（非默认先行，最后删默认），回到未配置状态。
-    const listRes = await request.get('/api/model-profiles');
-    const current = await listRes.json();
-    const nonDefaultFirst = [
-      ...current.filter((m: { is_default: boolean }) => !m.is_default),
-      ...current.filter((m: { is_default: boolean }) => m.is_default),
-    ];
-    for (const profile of nonDefaultFirst) {
-      await request.delete(`/api/model-profiles/${profile.id}`);
-    }
+  cleanupTest('列表为空时展示空态提示', async ({ page }) => {
+    // 用 route 返回空列表模拟未配置态，绝不删除后端既有配置与密钥。
+    await page.route('**/api/model-profiles', async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: '[]',
+        });
+        return;
+      }
+      await route.continue();
+    });
 
     await page.goto('/settings');
     await page.waitForSelector('h2');
