@@ -12,6 +12,7 @@
 | --- | --- | --- | --- | --- |
 | v1 | 2026-12-07 | 第 1~9 节 | 数据集接入、15 本 / 104 题基线与复现命令 | dense 明显优于 bm25（R@10 0.092 vs 0.040），top-5 预算下 80% 题目无证据进上下文 |
 | v2 | 2026-12-08 | 第 10 节 | P0–P2 检索参数与融合调整的分段实测 | 只有 bm25 降权真正提分（hit@10 0.298→0.375）；预算放到 20 段后 hit@20=0.442；邻域扩展被数据否决 |
+| v3 | 2026-12-08 | 第 11 节 | 评测补上重排环节 + 接入 cross-encoder 的三组 A/B | 重排把首位命中题从 6 道提到 19 道（MRR 翻倍）；候选池 20→50 再提召回；CPU 推理延迟是落地瓶颈 |
 
 ## 1. 目的与结论
 
@@ -230,3 +231,52 @@ python3 -m eval.detectiveqa --lang zh --mode retrieval --target-questions 100
 | 3. 融合策略重调 | 已完成（bm25 降权 0.5） |
 | 4. 证据循环 / 图检索对比 | 未做 |
 | 5. 扩大样本（23 本 / 62 本） | 未做 |
+
+## 11. 重排环节接入与 cross-encoder A/B（2026-12-08）
+
+### 11.1 背景：原评测链路不含重排
+
+- `eval.cli retrieve` 使用 `PassThroughReranker`，指标只反映召回质量；`eval.cli rag` 虽走真实 LLM 重排，但只产 TruLens 答案分，且需要有效模型 Key。
+- 本次让检索评测支持注入重排器（`--rerank {none,llm,cross-encoder}`），并新增本地 cross-encoder 实现，使重排收益可离线量化。
+
+### 11.2 改动清单
+
+| 改动 | 文件 |
+| --- | --- |
+| `build_eval_pipeline` / `evaluate_dataset` 支持注入 `reranker`（缺省仍直通，历史口径不变） | [runner.py](../backend/eval/runner.py) |
+| 新增 `--rerank {none,llm,cross-encoder}`，报告 config 记录该字段 | [cli.py](../backend/eval/cli.py) |
+| 新增 `CrossEncoderReranker`：lazy 加载、强制 CPU、异常直通、与 LLM 重排同接口 | [cross_encoder.py](../backend/app/services/retrieval/cross_encoder.py) |
+| 新增配置 `retrieval_reranker_model=BAAI/bge-reranker-v2-m3` | [config.py](../backend/app/core/config.py) |
+| 新增 10 条单测（4 条链路 + 6 条重排器行为） | [test_eval_rerank.py](../backend/tests/test_eval_rerank.py)、[test_cross_encoder_reranker.py](../backend/tests/test_cross_encoder_reranker.py) |
+
+### 11.3 三组 A/B 结果
+
+同一索引、同一 104 题、`dense+bm25`、`k=10`、`final_top_n=10`，唯一变量为候选池与重排方式。
+
+| 组 | 候选池 | 重排 | hit@10 | R@10 | MRR@10 | nDCG@10 | top3 命中题 | 首位命中题 | 平均首位次 | P50 |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 20 | 无 | 0.375 | 0.0917 | 0.1248 | 0.0726 | 14/104 | 6/104 | 5.08 | 306 ms |
+| B | 20 | cross-encoder | 0.365 | 0.0938 | 0.2212 | 0.1041 | 27/104 | 17/104 | 3.00 | 4490 ms |
+| C | 50 | cross-encoder | **0.442** | **0.1134** | **0.2556** | **0.1216** | **31/104** | **19/104** | 3.26 | 9242 ms |
+
+- **B vs A（只加重排）**：召回基本不变（hit@10 0.375→0.365），但 MRR +77%、首位命中 6→17、top3 命中 14→27。重排的价值是**把已有证据排到最前**，不是创造召回——对 RAG 这比召回率更值钱。
+- **C vs B（候选池 20→50）**：hit@10 +7.7pp、R@10 +21%、MRR +16%。扩池的收益在重排把序排准之后才真正兑现。
+- **C vs A（总体）**：R@10 +24%、MRR +105%、nDCG +68%、首位命中 6→19（3.2 倍）、top3 命中 14→31（2.2 倍）。
+
+### 11.4 代价与落地判断
+
+CPU（Apple Silicon，强制 CPU 规避 MPS 崩溃）实测：2 对推理 0.23 s，20 条候选约 4.5 s/题，50 条候选约 9.2 s/题，P99 达 26.7 s。**该延迟不能进线上对话路径**。
+
+| 方案 | 适用 | 说明 |
+| --- | --- | --- |
+| cross-encoder 本地 CPU | **仅评测/离线** | 本次用法；用于确定候选池 K 与重排收益，不进线上 |
+| cross-encoder GPU | 线上可选 | 需 GPU 资源，未验证 |
+| 重排 API（如 DashScope gte-rerank） | 线上可选 | 无本地算力负担，按次计费，未验证 |
+| 维持 LLM 重排 | 不推荐 | 当前默认模型为占位 Key，会静默直通；且候选池上限受 prompt 长度约束 |
+
+**当前结论：方向已被数据证实（重排 + 扩池有效），但线上启用前必须先解决推理成本。** 代码已具备能力，默认配置未改（`--rerank` 默认 `none`，线上仍走原 LLM 重排路径）。
+
+### 11.5 验证与产物
+
+- 全量后端单测 791 passed / 2 skipped；`ruff check app eval tests` 全通过
+- 评测产物：`backend/eval-results/ce-k20-k10-20261208/`、`ce-k50-k10-20261208/`（含逐 query 排序与延迟分布）
