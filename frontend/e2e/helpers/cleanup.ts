@@ -2,7 +2,7 @@
  * Shared cleanup utilities for E2E tests.
  * Provides fixtures to:
  * - Track documents uploaded during a test/spec and delete them on teardown
- * - Snapshot/restore model and embedding profile lists so provider/key changes don't leak between specs
+ * - Snapshot/restore model, embedding and rerank profile lists so changes don't leak between specs
  */
 import { test as base, request as apiRequest, expect } from '@playwright/test';
 
@@ -233,8 +233,10 @@ async function cleanupCreatedModels(
   }
 }
 
-async function cleanupEmbeddingProfiles(snapshot: ModelSummary[]): Promise<void> {
-  const endpoint = '/api/embedding-profiles';
+async function cleanupIsolatedProfiles(
+  snapshot: ModelSummary[],
+  endpoint: string,
+): Promise<void> {
   const ctx = await apiRequest.newContext({ baseURL: BACKEND_BASE });
   try {
     const listRes = await ctx.get(endpoint);
@@ -286,6 +288,11 @@ interface E2EFixtures {
     snapshot: ModelSummary[];
     restore: () => Promise<void>;
   };
+  /** 只清理测试新增重排配置，不重写既有记录与密钥。 */
+  rerankModelsGuard: {
+    snapshot: ModelSummary[];
+    restore: () => Promise<void>;
+  };
 }
 
 export const test = base.extend<E2EFixtures>({
@@ -328,7 +335,16 @@ export const test = base.extend<E2EFixtures>({
   embeddingModelsGuard: async ({}, use) => {
     const endpoint = '/api/embedding-profiles';
     const snapshot = await getModelsSnapshot(endpoint);
-    const restore = async () => cleanupEmbeddingProfiles(snapshot);
+    const restore = async () => cleanupIsolatedProfiles(snapshot, endpoint);
+
+    await use({ snapshot, restore });
+    await restore();
+  },
+
+  rerankModelsGuard: async ({}, use) => {
+    const endpoint = '/api/rerank-profiles';
+    const snapshot = await getModelsSnapshot(endpoint);
+    const restore = async () => cleanupIsolatedProfiles(snapshot, endpoint);
 
     await use({ snapshot, restore });
     await restore();

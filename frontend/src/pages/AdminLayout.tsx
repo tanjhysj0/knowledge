@@ -1,7 +1,7 @@
 /**
  * 管理端独立布局（不套用全局 Layout）：左侧菜单 + 右侧 Outlet。
  *
- * 「小说管理」匹配 /admin 及 /admin/novels/*；LLM 与词嵌入设置分别
+ * 「小说管理」匹配 /admin 及 /admin/novels/*；LLM、词嵌入与重排设置分别
  * 使用独立路由，菜单高亮随当前路由变化。
  */
 import { Link, Outlet, useLocation } from 'react-router-dom';
@@ -16,6 +16,7 @@ export default function AdminLayout() {
   const novelsActive = pathname === '/admin' || pathname.startsWith('/admin/novels');
   const settingsActive = pathname.startsWith('/admin/settings');
   const embeddingsActive = pathname.startsWith('/admin/embeddings');
+  const rerankActive = pathname.startsWith('/admin/rerank');
 
   return (
     <div className="admin-layout">
@@ -30,6 +31,9 @@ export default function AdminLayout() {
           </Link>
           <Link to="/admin/embeddings" className={menuClass(embeddingsActive)}>
             词嵌入设置
+          </Link>
+          <Link to="/admin/rerank" className={menuClass(rerankActive)}>
+            重排模型设置
           </Link>
         </nav>
       </aside>

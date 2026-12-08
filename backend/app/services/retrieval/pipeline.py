@@ -54,7 +54,7 @@ class HybridRetrievalPipeline:
         self,
         retrievers: Dict[str, Retriever],
         planner: Optional[QueryPlanner] = None,
-        reranker: Optional[LLMReranker] = None,
+        reranker: Optional[Any] = None,
         agent: Optional[EvidenceAgent] = None,
         request: Optional[Any] = None,
         top_k: Optional[int] = None,
@@ -122,8 +122,9 @@ class HybridRetrievalPipeline:
             self._planner._llm = self._resolve_llm()
         return self._planner
 
-    def _llm_reranker(self) -> LLMReranker:
-        if self._reranker._llm is None:
+    def _llm_reranker(self) -> Any:
+        """仅 LLM 重排器需要注入 LLM；远程重排器直接使用自身配置。"""
+        if isinstance(self._reranker, LLMReranker) and self._reranker._llm is None:
             self._reranker._llm = self._resolve_llm()
         return self._reranker
 

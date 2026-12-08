@@ -1,11 +1,13 @@
 """RAG 检索问答服务：基于混合检索管线与 LLM 生成回答。"""
 
 import asyncio
+import logging
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
 from starlette.requests import Request
 
 from app.core.config import get_settings
+from app.core.database import get_session_maker
 from app.services.embedding import get_embedding_provider
 from app.services.llm import LLMProvider, get_llm_provider
 from app.services.retrieval import Retriever
@@ -13,6 +15,7 @@ from app.services.retrieval.assembly import build_retrievers
 from app.services.vector_store import VectorStoreService
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 # 向量存储对 COSINE 检索返回的 ``distance`` 字段实为余弦相似度
 # （越大越相关，值域 [-1, 1]），与 L2 距离语义相反。
@@ -59,6 +62,18 @@ class RAGService:
         # #66：最近一次 :meth:`retrieve_evidence` 的证据包（chat service 发
         # SSE ``evidence`` 事件用；RAGService 每次请求新建，无跨请求污染）。
         self._last_evidence_pack = None
+
+    async def _resolve_default_reranker(self) -> Any:
+        """每次检索读取默认重排配置；未配置或读取失败时沿用 LLM 重排。"""
+        from app.services import rerank_profile
+
+        try:
+            session_maker = get_session_maker()
+            async with session_maker() as db:
+                return await rerank_profile.build_default_reranker(db)
+        except Exception as exc:  # noqa: BLE001 — 配置不可用不能阻断线上问答
+            logger.warning("默认重排配置读取失败，回退 LLM 重排: %s", exc)
+            return None
 
     def _llm(self) -> LLMProvider:
         """Resolve the current LLM provider on each call so settings changes take effect.
@@ -201,8 +216,10 @@ Please answer this question based on your general knowledge."""
         from app.services.retrieval.evidence import EvidencePack
         from app.services.retrieval.pipeline import HybridRetrievalPipeline
 
+        reranker = await self._resolve_default_reranker()
         pipeline = HybridRetrievalPipeline(
             retrievers=self._retrievers,
+            reranker=reranker,
             request=self._request,
             top_k=top_k,
             strategies=strategies,

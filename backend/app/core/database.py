@@ -78,6 +78,9 @@ async def init_db() -> None:
         # 模型配置表（model_profiles）与密钥表（model_profile_secrets）。
         from app.models.model_profile import ModelProfile  # noqa: F401
         from app.models.model_secret import ModelProfileSecret  # noqa: F401
+
+        # 重排配置独立建表，默认项由线上问答每次检索时读取。
+        from app.models.rerank_profile import RerankProfile  # noqa: F401
         from app.models.retrieval_index import (  # noqa: F401
             Bm25Chunk,
             ChapterAnchor,

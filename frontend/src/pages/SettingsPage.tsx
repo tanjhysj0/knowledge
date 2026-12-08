@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- SettingsPage 含大量内置服务商预设与两步表单逻辑，超 500 行；拆分预设表与表单子组件见后续任务 */
 import { useEffect, useRef, useState } from 'react';
-import { embeddingProfilesApi, modelProfilesApi } from '../services/api';
+import { embeddingProfilesApi, modelProfilesApi, rerankProfilesApi } from '../services/api';
 import type { ModelProfile, ModelProfileUpdate } from '../types';
 
 // 模型配置：服务商卡片选择 → 表单填写接入方式 / Base URL / API Key → 填单个模型
@@ -60,7 +60,7 @@ const providerPresets: ProviderPreset[] = [
   { key: 'tokenpony', label: '小马算力', initial: '小', variants: [{ key: 'standard', label: '按量计费', baseUrl: 'https://api.tokenpony.cn/v1' }] },
 ];
 
-type SettingsKind = 'llm' | 'embedding';
+type SettingsKind = 'llm' | 'embedding' | 'rerank';
 
 // 仅列入现行官方文档已确认支持文本 Embedding 的服务商与接入方式。
 function makeEmbeddingPreset(
@@ -93,6 +93,52 @@ const embeddingProviderPresets: ProviderPreset[] = [
   makeEmbeddingPreset('tencent', ['standard']),
   makeEmbeddingPreset('moark', ['standard'], ['standard']),
   makeEmbeddingPreset('ppio', ['standard'], [], 'https://api.ppio.com/openai/v1'),
+];
+
+// 重排仅保留官方明确支持文本 Rerank 的按量接入，复用品牌信息但使用独立端点。
+function makeRerankPreset(key: string, baseUrl?: string): ProviderPreset {
+  const preset = providerPresets.find((item) => item.key === key)!;
+  const standard = preset.variants.find((variant) => variant.key === 'standard')!;
+  return {
+    ...preset,
+    supportsModelList: true,
+    variants: [
+      {
+        ...standard,
+        baseUrl: baseUrl ?? standard.baseUrl,
+        supportsModelList: true,
+      },
+    ],
+  };
+}
+
+function makeDedicatedRerankPreset(
+  key: string,
+  label: string,
+  initial: string,
+  baseUrl: string,
+): ProviderPreset {
+  return {
+    key,
+    label,
+    initial,
+    supportsModelList: true,
+    variants: [
+      { key: 'standard', label: '按量计费', baseUrl, supportsModelList: true },
+    ],
+  };
+}
+
+const rerankProviderPresets: ProviderPreset[] = [
+  makeRerankPreset('bigmodel'),
+  makeRerankPreset('aliyun', 'https://dashscope.aliyuncs.com/compatible-api/v1'),
+  makeRerankPreset('siliconflow'),
+  makeRerankPreset('openrouter'),
+  makeRerankPreset('ppio', 'https://api.ppio.com/openai/v1'),
+  makeRerankPreset('moark', 'https://ai.gitee.com/v1'),
+  makeDedicatedRerankPreset('cohere', 'Cohere', 'C', 'https://api.cohere.com/v2'),
+  makeDedicatedRerankPreset('jina', 'Jina AI', 'J', 'https://api.jina.ai/v1'),
+  makeDedicatedRerankPreset('voyage', 'Voyage AI', 'V', 'https://api.voyageai.com/v1'),
 ];
 
 function findProvider(
@@ -174,8 +220,12 @@ const emptyForm: ProfileForm = {
 };
 
 /** 拉取模型列表前的静默跳过条件。 */
-function shouldSkipModelFetch(form: ProfileForm, editing: ModelProfile | null): boolean {
-  return !form.base_url || (!editing && !form.api_key);
+function shouldSkipModelFetch(
+  form: ProfileForm,
+  editing: ModelProfile | null,
+  requiresApiKey = true,
+): boolean {
+  return !form.base_url || (requiresApiKey && !editing && !form.api_key);
 }
 
 /** 用请求参数生成缓存键，避免重复拉取同一端点的模型列表。 */
@@ -204,10 +254,20 @@ interface SettingsPageProps {
 // eslint-disable-next-line max-lines-per-function, complexity
 export default function SettingsPage({ kind = 'llm' }: SettingsPageProps) {
   const isEmbedding = kind === 'embedding';
-  const resourceName = isEmbedding ? '词嵌入配置' : '模型配置';
-  const modelNoun = isEmbedding ? '向量模型' : '模型';
-  const activeProviderPresets = isEmbedding ? embeddingProviderPresets : providerPresets;
-  const profileApi = isEmbedding ? embeddingProfilesApi : modelProfilesApi;
+  const isRerank = kind === 'rerank';
+  const supportsDefaultSelection = isEmbedding || isRerank;
+  const resourceName = isEmbedding ? '词嵌入配置' : isRerank ? '重排配置' : '模型配置';
+  const modelNoun = isEmbedding ? '向量模型' : isRerank ? '重排模型' : '模型';
+  const activeProviderPresets = isEmbedding
+    ? embeddingProviderPresets
+    : isRerank
+      ? rerankProviderPresets
+      : providerPresets;
+  const profileApi = isEmbedding
+    ? embeddingProfilesApi
+    : isRerank
+      ? rerankProfilesApi
+      : modelProfilesApi;
   const [profiles, setProfiles] = useState<ModelProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
@@ -228,7 +288,7 @@ export default function SettingsPage({ kind = 'llm' }: SettingsPageProps) {
   const isCustom = form.provider === customProviderKey;
   const needsVariant = (provider?.variants.length ?? 0) > 1;
   const canFetchModels =
-    !isEmbedding || Boolean(selectedVariant?.supportsModelList ?? provider?.supportsModelList);
+    kind === 'llm' || Boolean(selectedVariant?.supportsModelList ?? provider?.supportsModelList);
 
   const loadProfiles = async () => {
     try {
@@ -311,14 +371,15 @@ export default function SettingsPage({ kind = 'llm' }: SettingsPageProps) {
     fetchedKey.current = '';
   };
 
-  // 仅对官方支持向量类型筛选的端点自动拉取，其余服务商手工录入。
+  // 向量与重排只获取对应类型的官方候选；不支持的自定义端点手工录入。
   const handleFetchModels = async () => {
     if (!canFetchModels) {
       setFetchedModels([]);
       setShowModelDropdown(false);
       return;
     }
-    if (shouldSkipModelFetch(form, editing)) return;
+    // 重排候选由后端按官方文档内置，展示列表不依赖用户先填写 API Key。
+    if (shouldSkipModelFetch(form, editing, !isRerank)) return;
     const requestKey = buildModelRequestKey(form, editing);
     if (fetchedKey.current === requestKey) {
       setShowModelDropdown(true);
@@ -394,7 +455,7 @@ export default function SettingsPage({ kind = 'llm' }: SettingsPageProps) {
           secret_kind: 'keychain',
           secret_ref: '',
           api_key: form.api_key,
-          is_default: isEmbedding ? setAsDefault : profiles.length === 0,
+          is_default: supportsDefaultSelection ? setAsDefault : profiles.length === 0,
         });
       }
       closeModal();
@@ -437,7 +498,9 @@ export default function SettingsPage({ kind = 'llm' }: SettingsPageProps) {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h2 className="text-lg font-semibold text-slate-800">{isEmbedding ? '词嵌入设置' : '模型设置'}</h2>
+        <h2 className="text-lg font-semibold text-slate-800">
+          {isEmbedding ? '词嵌入设置' : isRerank ? '重排模型设置' : '模型设置'}
+        </h2>
         <button
           type="button"
           onClick={openCreate}
@@ -567,7 +630,11 @@ export default function SettingsPage({ kind = 'llm' }: SettingsPageProps) {
                         data-testid="base-url-input"
                         className="w-full rounded-md border border-slate-300 px-2 py-1.5 font-mono text-sm"
                       />
-                      <p className="mt-1 text-xs text-slate-400">填写兼容 OpenAI 的{isEmbedding ? '词嵌入' : ''}接口地址</p>
+                      <p className="mt-1 text-xs text-slate-400">
+                        {isRerank
+                          ? '填写远程文本重排接口地址'
+                          : `填写兼容 OpenAI 的${isEmbedding ? '词嵌入' : ''}接口地址`}
+                      </p>
                     </div>
                   )}
 
@@ -638,7 +705,7 @@ export default function SettingsPage({ kind = 'llm' }: SettingsPageProps) {
             {step === 'form' && (
               <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3">
                 <div className="flex items-center gap-3">
-                  {!editing && isEmbedding && (
+                  {!editing && supportsDefaultSelection && (
                     <label className="flex items-center gap-1.5 text-sm text-slate-600">
                       <input
                         type="checkbox"
@@ -663,7 +730,7 @@ export default function SettingsPage({ kind = 'llm' }: SettingsPageProps) {
                     data-testid="save-profile-button"
                     className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                   >
-                    {saving ? (isEmbedding ? '校验并保存中…' : '保存中…') : '保存'}
+                    {saving ? (isEmbedding || isRerank ? '校验并保存中…' : '保存中…') : '保存'}
                   </button>
                 </div>
               </div>

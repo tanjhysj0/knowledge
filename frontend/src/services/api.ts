@@ -263,6 +263,43 @@ export const embeddingProfilesApi = {
   },
 };
 
+// 重排配置使用独立端点，复用模型配置的数据契约与单选交互。
+export const rerankProfilesApi = {
+  list: async (): Promise<ModelProfile[]> => {
+    const response = await api.get<ModelProfile[]>('/rerank-profiles');
+    return response.data;
+  },
+
+  create: async (payload: ModelProfileCreate): Promise<ModelProfile> => {
+    const response = await api.post<ModelProfile>('/rerank-profiles', payload);
+    return response.data;
+  },
+
+  update: async (id: string, payload: ModelProfileUpdate): Promise<ModelProfile> => {
+    const response = await api.put<ModelProfile>(`/rerank-profiles/${id}`, payload);
+    return response.data;
+  },
+
+  remove: async (id: string): Promise<void> => {
+    await api.delete(`/rerank-profiles/${id}`);
+  },
+
+  setDefault: async (id: string): Promise<ModelProfile> => {
+    const response = await api.put<ModelProfile>(`/rerank-profiles/${id}/default`);
+    return response.data;
+  },
+
+  listModels: async (
+    payload: ModelProfileListModelsRequest,
+  ): Promise<ModelProfileListModelsResponse> => {
+    const response = await api.post<ModelProfileListModelsResponse>(
+      '/rerank-profiles/models',
+      payload,
+    );
+    return response.data;
+  },
+};
+
 // #45：聊天页 preflight 用的 LLM 可用性查询。
 export const llmStatusApi = {
   get: async (): Promise<LLMStatus> => {

@@ -39,6 +39,11 @@ EXPECTED_METHODS = {
     "/api/embedding-profiles/models": {"POST"},
     "/api/embedding-profiles/{profile_id}": {"DELETE", "PUT"},
     "/api/embedding-profiles/{profile_id}/default": {"PUT"},
+    # 重排配置独立管理，默认项供线上问答实时接管。
+    "/api/rerank-profiles": {"GET", "POST"},
+    "/api/rerank-profiles/models": {"POST"},
+    "/api/rerank-profiles/{profile_id}": {"DELETE", "PUT"},
+    "/api/rerank-profiles/{profile_id}/default": {"PUT"},
 }
 
 

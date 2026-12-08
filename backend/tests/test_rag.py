@@ -264,6 +264,7 @@ class TestRetrieverInjection:
         rag = RAGService.__new__(RAGService)
         rag._vector_store = MagicMock()
         rag._request = None
+        rag._resolve_default_reranker = AsyncMock(return_value=None)
         retrievers = {"dense": MagicMock()}
         rag._retrievers = retrievers
         pack = MagicMock()
@@ -289,6 +290,7 @@ class TestRetrieverInjection:
         rag = RAGService.__new__(RAGService)
         rag._vector_store = MagicMock()
         rag._request = None
+        rag._resolve_default_reranker = AsyncMock(return_value=None)
         rag._retrievers = {"dense": MagicMock()}
         pack = MagicMock()
 

@@ -10,6 +10,7 @@ from app.api import (
     health,
     llm_status,
     models,
+    rerank_models,
 )
 from app.api.v1 import chat as v1_chat
 from app.api.v2 import chat as v2_chat
@@ -30,6 +31,7 @@ router.include_router(
 )
 router.include_router(models.router, tags=["models"])
 router.include_router(embedding_models.router, tags=["embedding-models"])
+router.include_router(rerank_models.router, tags=["rerank-models"])
 router.include_router(llm_status.router, tags=["llm"])
 # #80：图谱查询/写入（一跳邻居/按文档查/写入三元组）
 router.include_router(graph.router, prefix="/api/graph", tags=["graph"])
