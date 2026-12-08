@@ -91,6 +91,13 @@ def build_parser() -> argparse.ArgumentParser:
     retrieve.add_argument("--fused-top-n", type=int, default=None)
     retrieve.add_argument("--final-top-n", type=int, default=None)
     retrieve.add_argument(
+        "--rerank",
+        choices=["none", "llm", "cross-encoder"],
+        default="none",
+        help="重排方式：none=直通（默认，历史口径）；llm=LLM 重排；"
+        "cross-encoder=本地专用重排模型（可离线评测）",
+    )
+    retrieve.add_argument(
         "--query-timeout-sec",
         type=float,
         default=30.0,
@@ -380,6 +387,15 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
     )
 
     document_ids = await _resolve_scope_document_ids(args.scope, ingest)
+    reranker = None
+    if args.rerank == "llm":
+        from app.services.retrieval.reranker import LLMReranker
+
+        reranker = LLMReranker()
+    elif args.rerank == "cross-encoder":
+        from app.services.retrieval.cross_encoder import CrossEncoderReranker
+
+        reranker = CrossEncoderReranker()
     try:
         results = await evaluate_dataset(
             dataset,
@@ -387,6 +403,7 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
             document_ids,
             strategy_sets,
             args.k,
+            reranker=reranker,
             retrieval_top_k=args.retrieval_top_k,
             fused_top_n=args.fused_top_n,
             final_top_n=args.final_top_n,
@@ -424,6 +441,7 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
             "retrieval_top_k": args.retrieval_top_k or args.k,
             "fused_top_n": args.fused_top_n or args.k,
             "final_top_n": args.final_top_n or settings.retrieval_final_top_n,
+            "rerank": args.rerank,
             "query_timeout_sec": args.query_timeout_sec,
             "warmup": args.warmup,
             "limit_queries": args.limit_queries,

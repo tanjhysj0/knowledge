@@ -124,8 +124,13 @@ def build_eval_pipeline(
     top_k: int,
     fused_top_n: int,
     final_top_n: Optional[int] = None,
+    reranker: Optional[object] = None,
 ) -> HybridRetrievalPipeline:
-    """组装评测专用管线（无 LLM 调用）。"""
+    """组装评测专用管线（默认不调用 LLM）。
+
+    ``reranker`` 缺省为直通（保留 RRF 融合顺序）；传入真实重排器即可评测
+    重排环节对检索指标的影响。
+    """
     names = list(dict.fromkeys(strategies))
     if not names:
         raise ValueError("至少需要一个检索策略")
@@ -137,7 +142,7 @@ def build_eval_pipeline(
     return HybridRetrievalPipeline(
         retrievers=selected,
         planner=StaticQueryPlanner(names),
-        reranker=PassThroughReranker(),
+        reranker=reranker if reranker is not None else PassThroughReranker(),
         agent=NoOpEvidenceAgent(),
         top_k=top_k,
         fused_top_n=fused_top_n,
@@ -291,6 +296,7 @@ async def evaluate_dataset(  # noqa: PLR0913  多策略组合评测编排参数�
     retrieval_top_k: Optional[int] = None,
     fused_top_n: Optional[int] = None,
     final_top_n: Optional[int] = None,
+    reranker: Optional[object] = None,
     timeout_sec: Optional[float] = None,
     warmup: int = 0,
 ) -> Dict[str, StrategyRun]:
@@ -323,6 +329,7 @@ async def evaluate_dataset(  # noqa: PLR0913  多策略组合评测编排参数�
             top_k=top_k,
             fused_top_n=fused,
             final_top_n=final,
+            reranker=reranker,
         )
         started = time.perf_counter()
         run = await run_queries(

@@ -72,6 +72,8 @@ class Settings(BaseSettings):
     # 重排后最终进入证据包（prompt 上下文）的条数。融合池留 20 条供重排筛选，
     # 收口到 10 条以控制上下文长度；重排不可用时退化为融合前 10 条。
     retrieval_final_top_n: int = 10
+    # cross-encoder 重排模型（本地 sentence-transformers，CPU 推理）。
+    retrieval_reranker_model: str = "BAAI/bge-reranker-v2-m3"
     # 证据循环补充检索轮次上限（PRD 默认 2）。
     evidence_max_iterations: int = 2
     # 证据循环补检的每轮命中增量（每次补充检索合并进证据包的最大条数）。
