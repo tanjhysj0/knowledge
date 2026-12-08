@@ -138,6 +138,30 @@ def _query_text(question: str, options: Dict[str, str], lang: str) -> str:
     return "\n".join(lines)
 
 
+def chunk_paragraphs(
+    paragraphs: List[str], chunk_chars: int
+) -> Tuple[List[str], Dict[int, int]]:
+    """把相邻段落顺序合并成约 ``chunk_chars`` 字的块。
+
+    返回 ``(块文本列表, {1-based 段落号: 0-based 块序号})``。用于把评测粒度
+    从「一段一文档」对齐到线上 500 字 chunk，同时保留证据段落到块的映射。
+    """
+    chunks: List[str] = []
+    para_to_chunk: Dict[int, int] = {}
+    buffer: List[str] = []
+    size = 0
+    for index, text in enumerate(paragraphs, start=1):
+        buffer.append(text)
+        size += len(text)
+        para_to_chunk[index] = len(chunks)
+        if size >= chunk_chars:
+            chunks.append("\n".join(buffer))
+            buffer, size = [], 0
+    if buffer:
+        chunks.append("\n".join(buffer))
+    return chunks, para_to_chunk
+
+
 def build_dataset(
     novel_id: int,
     lang: str,
@@ -145,12 +169,34 @@ def build_dataset(
     annotation: Dict[str, Any],
     *,
     mode: str,
+    chunk_chars: int = 0,
 ) -> EvalDataset:
-    """组装 EvalDataset：语料=段落，qrels=证据段落，参考答案=正确选项原文。"""
-    corpus = [
-        CorpusDoc(id=f"{novel_id}-p{index}", text=text, title=f"novel-{novel_id}")
-        for index, text in enumerate(paragraphs, start=1)
-    ]
+    """组装 EvalDataset：语料=段落（或合并块），qrels=证据段落对应文档。
+
+    ``chunk_chars>0`` 时按相邻段落合并成块，qrels 同步映射到块 id。
+    """
+    if chunk_chars > 0:
+        texts, para_to_chunk = chunk_paragraphs(paragraphs, chunk_chars)
+        corpus = [
+            CorpusDoc(id=f"{novel_id}-c{i}", text=text, title=f"novel-{novel_id}")
+            for i, text in enumerate(texts, start=1)
+        ]
+
+        def doc_id(position: int) -> str:
+            # 越界位置返回不存在的 id，沿用原有的 corpus_ids 过滤逻辑。
+            chunk = para_to_chunk.get(position)
+            suffix = f"c{chunk + 1}" if chunk is not None else f"missing-{position}"
+            return f"{novel_id}-{suffix}"
+
+    else:
+        corpus = [
+            CorpusDoc(id=f"{novel_id}-p{index}", text=text, title=f"novel-{novel_id}")
+            for index, text in enumerate(paragraphs, start=1)
+        ]
+
+        def doc_id(position: int) -> str:
+            return f"{novel_id}-p{position}"
+
     corpus_ids = {doc.id for doc in corpus}
 
     queries: List[EvalQuery] = []
@@ -160,7 +206,7 @@ def build_dataset(
         answer_position = item.get("answer_position")
         if answer_position is not None and int(answer_position) > 0:
             positions.add(int(answer_position))
-        relevant = {f"{novel_id}-p{value}" for value in positions}
+        relevant = {doc_id(value) for value in positions}
         relevant &= corpus_ids
         if not relevant:
             skipped += 1
@@ -272,20 +318,17 @@ def build_multi_dataset(
     books: List[Tuple[int, List[str], Dict[str, Any]]],
     *,
     mode: str,
+    chunk_chars: int = 0,
 ) -> EvalDataset:
-    """多本小说合成一个数据集；每题 scope 限定在自己那本书的段落内。"""
+    """多本小说合成一个数据集；每题 scope 限定在自己那本书的文档内。"""
     corpus: List[CorpusDoc] = []
     queries: List[EvalQuery] = []
     for novel_id, paragraphs, annotation in books:
-        book_corpus = [
-            CorpusDoc(
-                id=f"{novel_id}-p{index}", text=text, title=f"novel-{novel_id}"
-            )
-            for index, text in enumerate(paragraphs, start=1)
-        ]
-        corpus.extend(book_corpus)
-        book_ids = [doc.id for doc in book_corpus]
-        single = build_dataset(novel_id, lang, paragraphs, annotation, mode=mode)
+        single = build_dataset(
+            novel_id, lang, paragraphs, annotation, mode=mode, chunk_chars=chunk_chars
+        )
+        corpus.extend(single.corpus)
+        book_ids = [doc.id for doc in single.corpus]
         for query in single.queries:
             queries.append(
                 EvalQuery(
@@ -296,10 +339,11 @@ def build_multi_dataset(
                     scope=book_ids,
                 )
             )
-        print(f"  {novel_id}: 段落 {len(book_corpus)} 题 {len(single.queries)}")
+        print(f"  {novel_id}: 文档 {len(single.corpus)} 题 {len(single.queries)}")
 
+    suffix = f"-chunk{chunk_chars}" if chunk_chars > 0 else ""
     dataset = EvalDataset(
-        name=f"detectiveqa-{lang}-{mode}-{len(books)}books",
+        name=f"detectiveqa-{lang}-{mode}-{len(books)}books{suffix}",
         corpus=corpus,
         queries=queries,
     )
@@ -307,10 +351,11 @@ def build_multi_dataset(
     return dataset
 
 
-def _default_multi_out(lang: str, mode: str, book_count: int) -> Path:
+def _default_multi_out(lang: str, mode: str, book_count: int, chunk_chars: int = 0) -> Path:
     """多书数据集的默认输出路径。"""
+    suffix = f"-chunk{chunk_chars}" if chunk_chars > 0 else ""
     return Path(
-        f"eval_work/public-datasets/detectiveqa-{lang}-{mode}-{book_count}books.json"
+        f"eval_work/public-datasets/detectiveqa-{lang}-{mode}-{book_count}books{suffix}.json"
     )
 
 
@@ -340,6 +385,12 @@ def main(argv: Optional[List[str]] = None) -> None:
         help="retrieval=只用问题文本；rag=问题+选项+作答指令",
     )
     parser.add_argument("--cache-dir", default=None, help="原始文件缓存目录")
+    parser.add_argument(
+        "--chunk-chars",
+        type=int,
+        default=0,
+        help="相邻段落合并成约 N 字的块（对齐线上 chunk 粒度）；0=保持段落级",
+    )
     parser.add_argument("--out", default=None, help="输出 golden JSON 路径")
     args = parser.parse_args(argv)
 
@@ -360,17 +411,26 @@ def main(argv: Optional[List[str]] = None) -> None:
             (novel_id, *_load_book(novel_id, args.lang, cache_dir))
             for novel_id in selected
         ]
-        dataset = build_multi_dataset(args.lang, books, mode=args.mode)
+        dataset = build_multi_dataset(
+            args.lang, books, mode=args.mode, chunk_chars=args.chunk_chars
+        )
         out_path = (
             Path(args.out)
             if args.out
-            else _default_multi_out(args.lang, args.mode, len(books))
+            else _default_multi_out(
+                args.lang, args.mode, len(books), args.chunk_chars
+            )
         )
     else:
         novel_id = args.novel_id if args.novel_id is not None else 117
         paragraphs, annotation = _load_book(novel_id, args.lang, cache_dir)
         dataset = build_dataset(
-            novel_id, args.lang, paragraphs, annotation, mode=args.mode
+            novel_id,
+            args.lang,
+            paragraphs,
+            annotation,
+            mode=args.mode,
+            chunk_chars=args.chunk_chars,
         )
         out_path = (
             Path(args.out) if args.out else _default_out(novel_id, args.lang, args.mode)
