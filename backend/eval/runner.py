@@ -123,6 +123,7 @@ def build_eval_pipeline(
     *,
     top_k: int,
     fused_top_n: int,
+    final_top_n: Optional[int] = None,
 ) -> HybridRetrievalPipeline:
     """组装评测专用管线（无 LLM 调用）。"""
     names = list(dict.fromkeys(strategies))
@@ -140,6 +141,7 @@ def build_eval_pipeline(
         agent=NoOpEvidenceAgent(),
         top_k=top_k,
         fused_top_n=fused_top_n,
+        final_top_n=final_top_n,
         strategies=names,
         strict=True,
     )
@@ -288,6 +290,7 @@ async def evaluate_dataset(  # noqa: PLR0913  多策略组合评测编排参数�
     *,
     retrieval_top_k: Optional[int] = None,
     fused_top_n: Optional[int] = None,
+    final_top_n: Optional[int] = None,
     timeout_sec: Optional[float] = None,
     warmup: int = 0,
 ) -> Dict[str, StrategyRun]:
@@ -300,10 +303,13 @@ async def evaluate_dataset(  # noqa: PLR0913  多策略组合评测编排参数�
 
     top_k = retrieval_top_k if retrieval_top_k is not None else k
     fused = fused_top_n if fused_top_n is not None else k
+    final = final_top_n if final_top_n is not None else None
     if top_k < k:
         raise ValueError("retrieval_top_k 不能小于 k")
     if fused < k:
         raise ValueError("fused_top_n 不能小于 k")
+    if final is not None and final < k:
+        raise ValueError("final_top_n 不能小于 k")
 
     all_names = list(dict.fromkeys(name for group in groups for name in group))
     retrievers = build_eval_retrievers(all_names)
@@ -312,7 +318,11 @@ async def evaluate_dataset(  # noqa: PLR0913  多策略组合评测编排参数�
     for group in groups:
         name = "+".join(group)
         pipeline = build_eval_pipeline(
-            retrievers, group, top_k=top_k, fused_top_n=fused
+            retrievers,
+            group,
+            top_k=top_k,
+            fused_top_n=fused,
+            final_top_n=final,
         )
         started = time.perf_counter()
         run = await run_queries(

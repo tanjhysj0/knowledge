@@ -89,6 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
     retrieve.add_argument("--k", type=int, default=10)
     retrieve.add_argument("--retrieval-top-k", type=int, default=None)
     retrieve.add_argument("--fused-top-n", type=int, default=None)
+    retrieve.add_argument("--final-top-n", type=int, default=None)
     retrieve.add_argument(
         "--query-timeout-sec",
         type=float,
@@ -388,6 +389,7 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
             args.k,
             retrieval_top_k=args.retrieval_top_k,
             fused_top_n=args.fused_top_n,
+            final_top_n=args.final_top_n,
             timeout_sec=args.query_timeout_sec,
             warmup=args.warmup,
         )
@@ -421,6 +423,7 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
             "strategies": args.strategies,
             "retrieval_top_k": args.retrieval_top_k or args.k,
             "fused_top_n": args.fused_top_n or args.k,
+            "final_top_n": args.final_top_n or settings.retrieval_final_top_n,
             "query_timeout_sec": args.query_timeout_sec,
             "warmup": args.warmup,
             "limit_queries": args.limit_queries,

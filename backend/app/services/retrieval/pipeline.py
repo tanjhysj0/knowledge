@@ -59,6 +59,7 @@ class HybridRetrievalPipeline:
         request: Optional[Any] = None,
         top_k: Optional[int] = None,
         fused_top_n: Optional[int] = None,
+        final_top_n: Optional[int] = None,
         max_iterations: Optional[int] = None,
         strategies: Optional[List[str]] = None,
         strict: bool = False,
@@ -79,6 +80,12 @@ class HybridRetrievalPipeline:
         self._top_k = top_k if top_k is not None else settings.retrieval_top_k
         self._fused_top_n = (
             fused_top_n if fused_top_n is not None else settings.retrieval_fused_top_n
+        )
+        # RRF 各路权重：bm25 只作补充召回，避免稀释 dense 的排序质量。
+        self._rrf_weights = {"bm25": settings.retrieval_bm25_weight}
+        # 重排后收口条数：融合池供重排筛选，最终只把 final 条送进证据包。
+        self._final_top_n = (
+            final_top_n if final_top_n is not None else settings.retrieval_final_top_n
         )
         max_iterations = (
             max_iterations
@@ -183,7 +190,9 @@ class HybridRetrievalPipeline:
             *(self._safe_retrieve(s, query, plan, document_ids) for s in strategies)
         )
         hit_groups = {s: hits for s, hits in zip(strategies, results)}
-        fused = rrf_fusion(hit_groups, top_n=self._fused_top_n)
+        fused = rrf_fusion(
+            hit_groups, top_n=self._fused_top_n, weights=self._rrf_weights
+        )
         logger.info(
             "[perf] hybrid query=%.40r strategies=%d fused=%d ms=%.1f",
             query,
@@ -241,7 +250,8 @@ class HybridRetrievalPipeline:
         )
 
         # 4. Evidence Pack（归一化分数便于 SSE 透出）。
-        evidence = normalize_scores(reranked)
+        # 重排后收口到 final_top_n：候选池负责召回，收口负责控制上下文长度。
+        evidence = normalize_scores(reranked[: self._final_top_n])
 
         # 5. Evidence Agent：证据循环（足够 → 作答 / 不足 → 补充检索）。
         agent_start = time.perf_counter()
