@@ -1,4 +1,6 @@
 """#66：Fusion（RRF）纯函数单测。"""
+import pytest
+
 from app.services.retrieval import RetrievalHit
 from app.services.retrieval.fusion import (
     RRF_K,
@@ -24,16 +26,35 @@ class TestRRFFusion:
             "bm25": [_hit(3, 0, "bm25", 5.0), _hit(1, 0, "bm25", 4.0)],  # (1,0) 重复
         }
         fused = rrf_fusion(groups, top_n=10)
-        # dense(1,0) rank0 = 1/61、bm25(3,0) rank0 = 1/61 → 同分；稳定排序按插入序
         keys = [(h.document_id, h.chunk_index) for h in fused]
         assert (1, 0) in keys
         assert (2, 0) in keys
         assert (3, 0) in keys
-        # 分数即 RRF 值
-        assert fused[0].score == 1 / (RRF_K + 1)
+        # 标准 RRF：同块被多路命中时分数累加，(1,0) 应排首位。
+        by_key = {(h.document_id, h.chunk_index): h for h in fused}
+        assert by_key[(1, 0)].score == pytest.approx(
+            1 / (RRF_K + 1) + 1 / (RRF_K + 2)
+        )
+        assert by_key[(3, 0)].score == pytest.approx(1 / (RRF_K + 1))
+        assert fused[0].document_id == 1
 
-    def test_dedupes_same_chunk_keeping_highest_rrf(self):
-        # (1,0) 在 dense 排第 1（rank 1）、在 bm25 排第 0（rank 0）→ 保留 bm25 高分
+    def test_accumulation_beats_higher_single_route_rank(self):
+        """多路共识应胜过单路更高名次——这正是累加与取 max 的分水岭。"""
+        groups = {
+            "dense": [
+                _hit(9, 0, "dense"),
+                _hit(8, 0, "dense"),
+                _hit(7, 0, "dense"),
+                _hit(1, 0, "dense"),
+            ],
+            "bm25": [_hit(1, 0, "bm25")],
+        }
+        fused = rrf_fusion(groups, top_n=10)
+        # (1,0) = dense rank3 (1/64) + bm25 rank0 (1/61) > (9,0) = dense rank0 (1/61)
+        assert fused[0].document_id == 1
+
+    def test_dedupes_same_chunk_accumulating_scores(self):
+        """同一块只保留一条，但分数按各路累加。"""
         groups = {
             "dense": [_hit(2, 0, "dense", 0.9), _hit(1, 0, "dense", 0.8)],
             "bm25": [_hit(1, 0, "bm25", 5.0)],
@@ -41,8 +62,9 @@ class TestRRFFusion:
         fused = rrf_fusion(groups, top_n=10)
         by_key = {(h.document_id, h.chunk_index): h for h in fused}
         assert len(by_key) == 2
-        assert by_key[(1, 0)].strategy == "bm25"
-        assert by_key[(1, 0)].score == 1 / (RRF_K + 1)
+        assert by_key[(1, 0)].score == pytest.approx(
+            1 / (RRF_K + 2) + 1 / (RRF_K + 1)
+        )
 
     def test_truncates_to_top_n(self):
         groups = {"dense": [_hit(i, 0, "dense", 0.9) for i in range(10)]}

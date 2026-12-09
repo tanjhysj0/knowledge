@@ -34,8 +34,9 @@ def rrf_fusion(
     :param weights: 各路权重（缺省 1.0）；未列出的策略按 1.0 计。
     :param k: RRF 平滑常数。
 
-    同一 (document_id, chunk_index) 只保留最高 RRF 分的那条，保留其
-    ``strategy`` / ``chapter`` 元数据；融合分数写入 ``score``。
+    标准 RRF：同一 (document_id, chunk_index) 被多路命中时**分数累加**，
+    仅保留一条记录（``strategy`` 取首次命中者），低分命中携带的
+    ``chapter`` 元数据补充到该记录上；融合分数写入 ``score``。
     """
     merged: Dict[tuple, RetrievalHit] = {}
     for strategy, hits in hit_groups.items():
@@ -44,12 +45,15 @@ def rrf_fusion(
             key = _dedupe_key(hit)
             rrf = weight / (k + rank + 1)
             existing = merged.get(key)
-            if existing is None or rrf > existing.score:
+            if existing is None:
                 hit.score = rrf
                 merged[key] = hit
-            elif existing is not hit and hit.chapter and not existing.chapter:
-                # 相同 key 低分命中携带章节线索时补充到高分命中上。
-                existing.chapter = hit.chapter
+            else:
+                # 多路共识累加：这是 RRF 相对「取最强单路」的核心价值。
+                existing.score += rrf
+                if hit.chapter and not existing.chapter:
+                    # 相同 key 命中携带章节线索时补充到已合并记录上。
+                    existing.chapter = hit.chapter
 
     ranked = sorted(merged.values(), key=lambda h: h.score, reverse=True)
     return ranked[:top_n]
