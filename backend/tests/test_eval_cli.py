@@ -4,6 +4,8 @@ import json
 
 import pytest
 
+from app.services.retrieval.remote_reranker import RemoteReranker
+from eval import cli as eval_cli
 from eval.cli import (
     _load_embedding_profile,
     _run_init_db,
@@ -27,6 +29,69 @@ def test_retrieve_accepts_timeout_and_warmup():
 
     assert args.query_timeout_sec == 2.5
     assert args.warmup == 1
+
+
+def test_retrieve_accepts_remote_rerank():
+    args = build_parser().parse_args(
+        [
+            "retrieve",
+            "--dataset",
+            "tests/fixtures/eval/tiny_beir",
+            "--rerank",
+            "remote",
+        ]
+    )
+
+    assert args.rerank == "remote"
+
+
+class _RerankProfileSession:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+
+def test_remote_rerank_loads_default_profile(monkeypatch):
+    """远程评测必须使用数据库默认配置，不能退回无重排。"""
+
+    async def build_default(db):
+        assert isinstance(db, _RerankProfileSession)
+        return RemoteReranker(
+            base_url="https://dashscope.aliyuncs.com/compatible-api/v1",
+            api_key="test-key",
+            model="qwen3.7-text-rerank",
+        )
+
+    monkeypatch.setattr(
+        "app.core.database.get_session_maker",
+        lambda: lambda: _RerankProfileSession(),
+    )
+    monkeypatch.setattr(
+        "app.services.rerank_profile.build_default_reranker", build_default
+    )
+
+    reranker = asyncio.run(eval_cli._load_reranker("remote"))
+
+    assert reranker.model == "qwen3.7-text-rerank"
+    assert reranker.base_url == "https://dashscope.aliyuncs.com/compatible-api/v1"
+
+
+def test_remote_rerank_missing_default_profile_stops(monkeypatch):
+    async def build_default(db):
+        return None
+
+    monkeypatch.setattr(
+        "app.core.database.get_session_maker",
+        lambda: lambda: _RerankProfileSession(),
+    )
+    monkeypatch.setattr(
+        "app.services.rerank_profile.build_default_reranker", build_default
+    )
+
+    with pytest.raises(SystemExit, match="默认远程重排配置"):
+        asyncio.run(eval_cli._load_reranker("remote"))
 
 
 def test_rag_command_requires_golden_dataset_and_real_llm_source():

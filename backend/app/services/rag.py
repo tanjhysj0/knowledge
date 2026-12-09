@@ -9,7 +9,7 @@ from starlette.requests import Request
 from app.core.config import get_settings
 from app.core.database import get_session_maker
 from app.services.embedding import get_embedding_provider
-from app.services.llm import LLMProvider, get_llm_provider
+from app.services.llm import LLMProvider, get_llm_provider, is_e2e_mock_request
 from app.services.retrieval import Retriever
 from app.services.retrieval.assembly import build_retrievers
 from app.services.vector_store import VectorStoreService
@@ -65,6 +65,9 @@ class RAGService:
 
     async def _resolve_default_reranker(self) -> Any:
         """每次检索读取默认重排配置；未配置或读取失败时沿用 LLM 重排。"""
+        if is_e2e_mock_request(self._request):
+            return None
+
         from app.services import rerank_profile
 
         try:

@@ -40,3 +40,20 @@ async def test_no_default_profile_keeps_existing_llm_reranker():
         await rag.retrieve_evidence("问题", [1])
 
     assert pipeline.call_args.kwargs["reranker"] is None
+
+
+@pytest.mark.asyncio
+async def test_e2e_mock_request_does_not_load_real_remote_reranker():
+    """E2E 必须沿用 Mock LLM 重排，不能受业务库真实远程配置影响。"""
+    rag = RAGService.__new__(RAGService)
+    rag._request = MagicMock()
+    rag._request.headers = {"x-e2e-test": "true"}
+    remote = object()
+
+    with patch(
+        "app.services.rerank_profile.build_default_reranker",
+        new=AsyncMock(return_value=remote),
+    ):
+        result = await rag._resolve_default_reranker()
+
+    assert result is None

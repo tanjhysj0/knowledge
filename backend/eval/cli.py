@@ -92,10 +92,11 @@ def build_parser() -> argparse.ArgumentParser:
     retrieve.add_argument("--final-top-n", type=int, default=None)
     retrieve.add_argument(
         "--rerank",
-        choices=["none", "llm", "cross-encoder"],
+        choices=["none", "llm", "cross-encoder", "remote"],
         default="none",
         help="重排方式：none=直通（默认，历史口径）；llm=LLM 重排；"
-        "cross-encoder=本地专用重排模型（可离线评测）",
+        "cross-encoder=本地专用重排模型（可离线评测）；"
+        "remote=数据库默认远程重排配置",
     )
     retrieve.add_argument(
         "--query-timeout-sec",
@@ -305,6 +306,31 @@ async def _resolve_scope_document_ids(
         return [int(row) for row in result.scalars().all()]
 
 
+async def _load_reranker(kind: str):
+    """按评测参数构造重排器；远程缺配置时停止，避免误跑成无重排。"""
+    if kind == "llm":
+        from app.services.retrieval.reranker import LLMReranker
+
+        return LLMReranker()
+    if kind == "cross-encoder":
+        from app.services.retrieval.cross_encoder import CrossEncoderReranker
+
+        return CrossEncoderReranker()
+    if kind != "remote":
+        return None
+
+    from app.core.database import get_session_maker
+    from app.services.rerank_profile import build_default_reranker
+
+    session_maker = get_session_maker()
+    async with session_maker() as db:
+        reranker = await build_default_reranker(db)
+    if reranker is None:
+        raise SystemExit("--rerank remote 需要数据库中的默认远程重排配置")
+    print(f"远程重排配置: base_url={reranker.base_url} model={reranker.model}")
+    return reranker
+
+
 async def _run_retrieve(args: argparse.Namespace) -> None:
     from app.core.config import get_settings
     from app.services.retrieval.embedding_plan import (
@@ -387,15 +413,7 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
     )
 
     document_ids = await _resolve_scope_document_ids(args.scope, ingest)
-    reranker = None
-    if args.rerank == "llm":
-        from app.services.retrieval.reranker import LLMReranker
-
-        reranker = LLMReranker()
-    elif args.rerank == "cross-encoder":
-        from app.services.retrieval.cross_encoder import CrossEncoderReranker
-
-        reranker = CrossEncoderReranker()
+    reranker = await _load_reranker(args.rerank)
     try:
         results = await evaluate_dataset(
             dataset,
