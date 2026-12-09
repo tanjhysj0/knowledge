@@ -127,6 +127,7 @@ def build_eval_pipeline(
     reranker: Optional[object] = None,
     planner: Optional[object] = None,
     evidence_loop: bool = False,
+    diversity_lambda: Optional[float] = None,
 ) -> HybridRetrievalPipeline:
     """组装评测专用管线（默认不调用 LLM）。
 
@@ -159,6 +160,7 @@ def build_eval_pipeline(
         final_top_n=final_top_n,
         strategies=names,
         strict=True,
+        diversity_lambda=diversity_lambda,
     )
 
 
@@ -309,6 +311,7 @@ async def evaluate_dataset(  # noqa: PLR0913  多策略组合评测编排参数�
     reranker: Optional[object] = None,
     planner: Optional[object] = None,
     evidence_loop: bool = False,
+    diversity_lambda: Optional[float] = None,
     timeout_sec: Optional[float] = None,
     warmup: int = 0,
 ) -> Dict[str, StrategyRun]:
@@ -348,6 +351,7 @@ async def evaluate_dataset(  # noqa: PLR0913  多策略组合评测编排参数�
             reranker=reranker,
             planner=planner,
             evidence_loop=evidence_loop,
+            diversity_lambda=diversity_lambda,
         )
         started = time.perf_counter()
         run = await run_queries(

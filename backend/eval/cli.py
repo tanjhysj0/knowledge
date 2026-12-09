@@ -113,6 +113,19 @@ def build_parser() -> argparse.ArgumentParser:
         "on=真实 EvidenceAgent 循环（需数据库默认模型配置）",
     )
     retrieve.add_argument(
+        "--diversity",
+        choices=["off", "on"],
+        default="off",
+        help="重排后是否按 MMR 去冗余（#87）：off=直接截断（默认）；"
+        "on=按相关度与多样性折中重选",
+    )
+    retrieve.add_argument(
+        "--diversity-lambda",
+        type=float,
+        default=0.7,
+        help="MMR 相关度/多样性权衡，1.0 等价纯相关度（默认 0.7）",
+    )
+    retrieve.add_argument(
         "--query-timeout-sec",
         type=float,
         default=30.0,
@@ -515,6 +528,9 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
             reranker=reranker,
             planner=planner,
             evidence_loop=evidence_loop,
+            diversity_lambda=(
+                args.diversity_lambda if args.diversity == "on" else None
+            ),
             retrieval_top_k=args.retrieval_top_k,
             fused_top_n=args.fused_top_n,
             final_top_n=args.final_top_n,
@@ -555,6 +571,8 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
             "rerank": args.rerank,
             "planner": args.planner,
             "evidence_loop": args.evidence_loop,
+            "diversity": args.diversity,
+            "diversity_lambda": args.diversity_lambda,
             "query_timeout_sec": args.query_timeout_sec,
             "warmup": args.warmup,
             "limit_queries": args.limit_queries,

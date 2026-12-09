@@ -28,6 +28,7 @@ from app.core.config import get_settings
 from app.core.perf import elapsed_ms
 from app.services.retrieval import RetrievalHit, Retriever
 from app.services.retrieval.agent import EvidenceAgent
+from app.services.retrieval.diversity import load_chunk_embeddings, select_diverse
 from app.services.retrieval.evidence import EvidencePack
 from app.services.retrieval.fusion import merge_hits, normalize_scores, rrf_fusion
 from app.services.retrieval.planner import QueryPlan, QueryPlanner
@@ -63,6 +64,8 @@ class HybridRetrievalPipeline:
         max_iterations: Optional[int] = None,
         strategies: Optional[List[str]] = None,
         strict: bool = False,
+        diversity_lambda: Optional[float] = None,
+        embedding_loader: Optional[Any] = None,
     ) -> None:
         """注入检索器集合与可选组件，初始化生效集合与默认组件。"""
         self._retrievers = retrievers
@@ -88,6 +91,14 @@ class HybridRetrievalPipeline:
         self._final_top_n = (
             final_top_n if final_top_n is not None else settings.retrieval_final_top_n
         )
+        # #87：显式传入优先；否则按配置开关决定是否启用 MMR 去冗余。
+        if diversity_lambda is not None:
+            self._diversity_lambda: Optional[float] = diversity_lambda
+        elif settings.retrieval_diversity_enabled:
+            self._diversity_lambda = settings.retrieval_diversity_lambda
+        else:
+            self._diversity_lambda = None
+        self._embedding_loader = embedding_loader or load_chunk_embeddings
         max_iterations = (
             max_iterations
             if max_iterations is not None
@@ -271,6 +282,22 @@ class HybridRetrievalPipeline:
             len(reranked),
             elapsed_ms(rerank_start),
         )
+
+        # 3.5 多样性：重排后按 MMR 去冗余（#87，默认关闭）。
+        if self._diversity_lambda is not None and len(reranked) > self._final_top_n:
+            diversity_start = time.perf_counter()
+            reranked = await select_diverse(
+                normalize_scores(reranked),
+                self._final_top_n,
+                self._diversity_lambda,
+                self._embedding_loader,
+            )
+            logger.info(
+                "[perf] diversity lambda=%.2f out=%d ms=%.1f",
+                self._diversity_lambda,
+                len(reranked),
+                elapsed_ms(diversity_start),
+            )
 
         # 4. Evidence Pack（归一化分数便于 SSE 透出）。
         # 重排后收口到 final_top_n：候选池负责召回，收口负责控制上下文长度。

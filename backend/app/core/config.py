@@ -75,6 +75,12 @@ class Settings(BaseSettings):
     # 「块里出现了该实体/章节/事件」，相关性弱于向量召回，且此前按数据库
     # 自然顺序参与融合，等权会稀释 dense 的排序质量，故统一降权。
     retrieval_metadata_weight: float = 0.3
+    # 重排后是否按 MMR 去冗余（#87）。推理型问题需要互补证据，标准 top-k
+    # 会返回冗余相似块；开启后按相关度与多样性折中重选，向量取不到时降级
+    # 为原顺序。默认关闭，待 DetectiveQA A/B 验证后决定是否默认开启。
+    retrieval_diversity_enabled: bool = False
+    # MMR 的相关度/多样性权衡：1.0 等价纯相关度，越小越强调多样性。
+    retrieval_diversity_lambda: float = 0.7
     # 重排后最终进入证据包（prompt 上下文）的条数。融合池留 20 条供重排筛选，
     # 收口到 10 条以控制上下文长度；重排不可用时退化为融合前 10 条。
     retrieval_final_top_n: int = 10
