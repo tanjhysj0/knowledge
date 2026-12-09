@@ -64,11 +64,17 @@ class Settings(BaseSettings):
     # DetectiveQA 实测（104 题/15 本小说）：每路只取 5 时证据几乎进不了候选，
     # 单路 hit@5=0.202、hit@20=0.442，故每路召回深度取 20；融合后同样保留
     # 20 条供重排筛选，最终进入 prompt 的条数由 retrieval_final_top_n 收口。
+    # 池放大到 50 的 A/B 结论：R@10 仅 +0.8pp，但 MRR -1.0pp、首位命中 -1 题、
+    # P50 从 661ms 涨到 912ms，远程重排对池大小不敏感，故维持 20。
     retrieval_top_k: int = 20
     retrieval_fused_top_n: int = 20
     # RRF 融合时 bm25 的权重。DetectiveQA 实测 bm25 在 top-10 有 87/104 题
     # 零命中，与 dense 等权融合反而拉低 R@10/MRR，故降权后只作补充召回。
     retrieval_bm25_weight: float = 0.5
+    # 元数据路（entity/event/chapter/graph）的 RRF 权重。这些路的命中只表示
+    # 「块里出现了该实体/章节/事件」，相关性弱于向量召回，且此前按数据库
+    # 自然顺序参与融合，等权会稀释 dense 的排序质量，故统一降权。
+    retrieval_metadata_weight: float = 0.3
     # 重排后最终进入证据包（prompt 上下文）的条数。融合池留 20 条供重排筛选，
     # 收口到 10 条以控制上下文长度；重排不可用时退化为融合前 10 条。
     retrieval_final_top_n: int = 10

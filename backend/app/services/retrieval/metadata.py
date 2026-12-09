@@ -57,8 +57,22 @@ def _parse_chapter_number(raw: str) -> int:
     return total + current
 
 
+def _overlap_score(text: str, tokens: set) -> int:
+    """命中文本与查询词的交集大小，用于把强相关命中排到前面。
+
+    RRF 以命中在列表中的位置作为 rank；元数据路若沿用数据库自然顺序，
+    等于用伪相关性参与融合，必须在此按真实重叠度排序。
+    """
+    if not text:
+        return 0
+    return len(set(tokenize(text)) & tokens)
+
+
 class _AnchorSessionMixin:
     """三路元数据检索器共用的 PG 会话访问（session 工厂可注入）。"""
+
+    # 装配层据此把检索器自描述的权重写入实例（与 ``switch`` 同一模式）。
+    rrf_weight_setting = "retrieval_metadata_weight"
 
     def __init__(self, session_factory: Optional[Any] = None) -> None:
         """注入 session 工厂（默认走应用全局工厂）。"""
@@ -90,8 +104,10 @@ class ChapterRetriever(_AnchorSessionMixin):
         chapter_no = extract_chapter_no(query)
         if chapter_no is None:
             return []
+        loop = asyncio.get_running_loop()
+        tokens = set(await loop.run_in_executor(None, tokenize, query))
         try:
-            hits = await self._load(chapter_no, document_ids, top_k)
+            hits = await self._load(chapter_no, document_ids, top_k, tokens)
         except Exception:  # noqa: BLE001 — 索引不可用时降级为空
             return []
         return hits
@@ -101,6 +117,7 @@ class ChapterRetriever(_AnchorSessionMixin):
         chapter_no: int,
         document_ids: Optional[List[int]],
         top_k: int,
+        tokens: set,
     ) -> List[RetrievalHit]:
         async with self._session_factory() as db:
             anchor_stmt = select(ChapterAnchor).where(
@@ -132,8 +149,10 @@ class ChapterRetriever(_AnchorSessionMixin):
                         strategy=self.strategy,
                         chapter=anchor.title,
                     )
-                    for chunk in chunks[:top_k]
+                    for chunk in chunks
                 )
+            # 按与查询的内容重叠降序；重叠相同保持 chunk 顺序（稳定排序）。
+            hits.sort(key=lambda h: _overlap_score(h.content, tokens), reverse=True)
             return hits[:top_k]
 
 
@@ -178,7 +197,7 @@ class EntityRetriever(_AnchorSessionMixin):
                 stmt = stmt.where(EntityAnchor.document_id.in_(document_ids))
             result = await db.execute(stmt)
             anchors = result.scalars().all()
-            return [
+            hits = [
                 RetrievalHit(
                     document_id=anchor.document_id,
                     chunk_index=anchor.chunk_index,
@@ -186,8 +205,11 @@ class EntityRetriever(_AnchorSessionMixin):
                     score=1.0,
                     strategy=self.strategy,
                 )
-                for anchor in anchors[:top_k]
+                for anchor in anchors
             ]
+            # 按命中内容与查询的重叠降序，避免数据库自然顺序充当 rank。
+            hits.sort(key=lambda h: _overlap_score(h.content, tokens), reverse=True)
+            return hits[:top_k]
 
 
 class EventRetriever(_AnchorSessionMixin):
@@ -226,25 +248,31 @@ class EventRetriever(_AnchorSessionMixin):
         top_k: int,
     ) -> List[RetrievalHit]:
         async with self._session_factory() as db:
-            result = await db.execute(select(EventAnchor))
+            stmt = select(EventAnchor)
+            # 文档范围必须在 SQL 层过滤，避免多书场景全表扫描。
+            if document_ids:
+                stmt = stmt.where(EventAnchor.document_id.in_(document_ids))
+            result = await db.execute(stmt)
             anchors = result.scalars().all()
 
-        hits = []
+        scored = []
         for anchor in anchors:
-            if document_ids and anchor.document_id not in document_ids:
-                continue
             name_tokens = set(self._tokenize_sync(anchor.name))
-            if name_tokens & tokens:
-                hits.append(
-                    RetrievalHit(
-                        document_id=anchor.document_id,
-                        chunk_index=anchor.chunk_index,
-                        content=anchor.content,
-                        score=1.0,
-                        strategy=self.strategy,
-                    )
-                )
-        return hits[:top_k]
+            overlap = len(name_tokens & tokens)
+            if overlap:
+                scored.append((overlap, anchor))
+        # 事件名与查询词重叠越多越相关，据此降序生成 rank。
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [
+            RetrievalHit(
+                document_id=anchor.document_id,
+                chunk_index=anchor.chunk_index,
+                content=anchor.content,
+                score=1.0,
+                strategy=self.strategy,
+            )
+            for _, anchor in scored[:top_k]
+        ]
 
     @staticmethod
     def _tokenize_sync(text: str) -> List[str]:

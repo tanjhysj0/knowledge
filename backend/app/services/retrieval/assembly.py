@@ -54,7 +54,12 @@ def build_retrievers(
             continue
         if not getattr(settings, cls.switch, True):
             continue
-        retrievers[cls.strategy] = cls()
+        instance = cls()
+        # 自描述的融合权重：元数据路默认降权，避免与 dense 等权稀释排序。
+        weight_setting = getattr(cls, "rrf_weight_setting", None)
+        if weight_setting is not None:
+            instance.rrf_weight = float(getattr(settings, weight_setting, 1.0))
+        retrievers[cls.strategy] = instance
     return retrievers
 
 

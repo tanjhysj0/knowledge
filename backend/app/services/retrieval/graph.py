@@ -31,6 +31,8 @@ class GraphRetriever:
     strategy = "graph"
     # #79：settings 开关字段名自描述（装配层按类属性过滤，无独立映射表）。
     switch = "retrieval_graph_enabled"
+    # 装配层据此把元数据路权重写入实例（与 ``switch`` 同一自描述模式）。
+    rrf_weight_setting = "retrieval_metadata_weight"
 
     def __init__(self, session_factory: Optional[Any] = None) -> None:
         """注入 session 工厂（默认走应用全局工厂）。"""

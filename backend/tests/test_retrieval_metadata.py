@@ -202,13 +202,20 @@ class TestEventRetriever:
 
     @pytest.mark.asyncio
     async def test_document_ids_filter(self):
+        """document_id 过滤已下推 SQL：数据库只返回范围内的锚点。"""
         anchor = EventAnchor(
             document_id=2, name="大战", description="", chunk_index=0, content="大战"
         )
-        retriever = EventRetriever(session_factory=_factory([anchor]))
+        # 模拟数据库按 document_id 条件过滤：范围外返回空集。
+        out_of_scope = EventRetriever(
+            session_factory=_factory([anchor], lambda s, r: r.document_id == 1)
+        )
+        assert await out_of_scope.retrieve("大战", [1]) == []
 
-        assert await retriever.retrieve("大战", [1]) == []
-        assert await retriever.retrieve("大战", [2]) != []
+        in_scope = EventRetriever(
+            session_factory=_factory([anchor], lambda s, r: r.document_id == 2)
+        )
+        assert await in_scope.retrieve("大战", [2]) != []
 
     @pytest.mark.asyncio
     async def test_no_overlap_returns_empty(self):

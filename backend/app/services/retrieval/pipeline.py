@@ -81,8 +81,9 @@ class HybridRetrievalPipeline:
         self._fused_top_n = (
             fused_top_n if fused_top_n is not None else settings.retrieval_fused_top_n
         )
-        # RRF 各路权重：bm25 只作补充召回，避免稀释 dense 的排序质量。
-        self._rrf_weights = {"bm25": settings.retrieval_bm25_weight}
+        # RRF 各路权重：bm25 只作补充召回，避免稀释 dense 的排序质量；
+        # 元数据路（entity/event/chapter/graph）由检索器自描述权重进一步降权。
+        self._rrf_weights = self._build_rrf_weights()
         # 重排后收口条数：融合池供重排筛选，最终只把 final 条送进证据包。
         self._final_top_n = (
             final_top_n if final_top_n is not None else settings.retrieval_final_top_n
@@ -99,6 +100,19 @@ class HybridRetrievalPipeline:
                 max_iterations=max_iterations,
             )
         self._agent = agent
+
+    def _build_rrf_weights(self) -> Dict[str, float]:
+        """按检索器自描述的 ``rrf_weight`` 组装融合权重。
+
+        ``bm25`` 的权重仍取既有配置；未声明权重的路（如 dense）不写入，
+        RRF 侧缺省按 1.0 计。
+        """
+        weights: Dict[str, float] = {"bm25": settings.retrieval_bm25_weight}
+        for name, retriever in self._active_retrievers.items():
+            declared = getattr(retriever, "rrf_weight", None)
+            if declared is not None:
+                weights[name] = float(declared)
+        return weights
 
     def _resolve_llm(self) -> Any:
         from app.services.llm import get_llm_provider
