@@ -116,7 +116,8 @@ class EvidenceAgent:
     ``llm`` 为注入的 LLM provider（默认经 :func:`get_llm_provider` 工厂
     解析）；``retrieve_fn`` 为
     ``async (query, query_plan, document_ids) -> hits`` 的检索管线入口
-    （补充检索时调用）；``max_iterations`` 为补充检索轮次上限。
+    （补充检索时调用）；``refine_fn`` 为补充命中合并后的重排与收口入口；
+    ``max_iterations`` 为补充检索轮次上限。
     """
 
     def __init__(
@@ -124,10 +125,12 @@ class EvidenceAgent:
         llm: Optional[Any] = None,
         retrieve_fn: Optional[Any] = None,
         max_iterations: int = 2,
+        refine_fn: Optional[Any] = None,
     ) -> None:
-        """注入 LLM 与检索函数，构建证据循环状态图。"""
+        """注入 LLM、检索函数与补充证据整理函数，构建状态图。"""
         self._llm = llm
         self._retrieve_fn = retrieve_fn
+        self._refine_fn = refine_fn
         self._max_iterations = max_iterations
         self._graph = self._build_graph()
 
@@ -199,6 +202,7 @@ class EvidenceAgent:
         existing = state.get("evidence") or []
         document_ids = state.get("document_ids") or []
         query_plan = QueryPlan(**state.get("query_plan") or {})
+        supplemented = False
         for query in more:
             try:
                 hits = await self._retrieve_fn(query, query_plan, document_ids)
@@ -206,7 +210,12 @@ class EvidenceAgent:
                 continue
             # 补充命中是原始 RRF 分数（量级 ~0.016），与归一化后的初始
             # 证据尺度不同；merge 前先归一化，保证高分替换比较公平。
-            existing = merge_evidence(existing, normalize_scores(hits or []))
+            normalized = normalize_scores(hits or [])
+            existing = merge_evidence(existing, normalized)
+            supplemented = supplemented or bool(normalized)
+        if supplemented and self._refine_fn is not None:
+            # 与首轮一致：用原始问题重排全部证据，并按 final_top_n 收口。
+            existing = await self._refine_fn(state["question"], existing)
         return {"evidence": existing}
 
     # ------------------------------------------------------------------

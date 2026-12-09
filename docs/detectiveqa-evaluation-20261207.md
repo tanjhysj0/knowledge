@@ -15,6 +15,7 @@
 | v3 | 2026-12-08 | 第 11 节 | 评测补上重排环节 + 接入 cross-encoder 的三组 A/B | 重排把首位命中题从 6 道提到 19 道（MRR 翻倍）；候选池 20→50 再提召回；CPU 推理延迟是落地瓶颈 |
 | v4 | 2026-12-08 | 第 12 节 | 索引粒度对齐线上（500 字块）重评 | **推翻第 7 节的严重性判断**：块化后 hit@10 从 0.375 升到 0.769、MRR 从 0.125 升到 0.429，且无需重排；此前的低分主要是评测口径过严造成的 |
 | v5 | 2026-12-09 | 第 13 节 | 补齐评测口径：真实 Planner + 证据循环 A/B | **推翻第 12.6 节的乐观预期**：Planner 只多命中 1 题而延迟 ×9，叠加证据循环后 top3/MRR/nDCG 全面下降；线上默认的「Planner + 循环」跑不过 dense+bm25 基线 |
+| v6 | 2026-12-09 | 第 14 节 | 修复证据循环「补充命中不过重排」缺陷并重评 | 修复有效（MRR +4.3pp、P95 -33%），证实第 13 节诊断；但**仍无净收益**（hit@10 -1 题、nDCG -0.4pp、P50 ×29）；Planner 两次重复实验差 1~4 题，±1 题属 LLM 噪声 |
 
 ## 1. 目的与结论
 
@@ -407,4 +408,68 @@ APP_ENV=production .venv-eval/bin/python -m eval.cli retrieve \
 ```
 
   证据循环把 `--evidence-loop off` 换成 `on` 即可。
+
+---
+
+## 14. 修复证据循环的「补充命中不过重排」缺陷并重评（2026-12-09）
+
+### 14.1 背景
+
+第 13 节发现：叠加证据循环后 MRR 从 0.4397 掉到 0.3970，top3 命中减少 2 题。定位到 `EvidenceAgent._retrieve` 的两处缺陷：
+
+1. 补充检索的命中是**未重排的原始 RRF 结果**，直接 merge 进证据包；
+2. merge 后**不再受 `final_top_n` 约束**，证据包可能从 10 条膨胀到 15~20 条。
+
+即：往一个已排好序的榜单里塞入未经筛选的低分块，且上下文条数失控。
+
+### 14.2 修复内容
+
+- `EvidenceAgent` 新增 `refine_fn` 注入（`agent.py`）；`_retrieve` 在**产生新命中**后，用**原始问题**对合并后的全部证据调用 `refine_fn`；无新命中则不重排，避免无谓开销。
+- 管线新增 `_refine_evidence`（`pipeline.py`）：复用首轮同一个重排器，并按 `retrieval_final_top_n` 收口。
+- 默认构造 `EvidenceAgent` 时注入 `refine_fn=self._refine_evidence`，保证生产与评测走同一条路径。
+- 新增回归测试 `tests/test_retrieval_pipeline.py::TestEvidenceLoopRefinement`，先在旧代码上失败（重排次数断言 `1 != 2`），修复后通过；相关检索/评测测试 **49 passed**。
+
+### 14.3 结果
+
+同一 104 题、`chunk500` 索引、`dense+bm25`、`k=10`、`retrieval_top_k=20`、`fused_top_n=20`、`final_top_n=10`、无重排。
+
+| 运行 | hit@10 | 首位 | top3 | R@10 | MRR@10 | nDCG@10 | P50 | P95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 基线（无 Planner / 无循环） | 0.769(80) | 31 | 50 | 0.3343 | 0.4285 | **0.2873** | 287 ms | 387 ms |
+| Planner only（第 1 次） | 0.779(81) | 32 | 50 | 0.3314 | 0.4397 | 0.2769 | 2476 ms | 4722 ms |
+| Planner only（第 2 次） | 0.769(80) | 32 | 46 | 0.3378 | 0.4180 | 0.2789 | 2408 ms | 3460 ms |
+| Planner + 循环（修复前） | 0.788(82) | 31 | 48 | 0.3365 | 0.3970 | 0.2727 | 9928 ms | 40973 ms |
+| **Planner + 循环（修复后）** | 0.760(79) | 31 | 49 | 0.3420 | **0.4403** | 0.2830 | 8339 ms | 27398 ms |
+
+### 14.4 分析
+
+1. **修复确实生效，反向验证了第 13 节的诊断。** 同一条链路修复前后：MRR 0.3970 → 0.4403（**+4.3pp**）、nDCG 0.2727 → 0.2830（+1.0pp）、P95 40973 ms → 27398 ms（**-33%**）。排序质量与延迟同时改善，说明此前的问题确实来自「补充命中未经重排、不守收口」。
+2. **但没有翻正。** 修复后相对基线：hit@10 少 1 题（79 vs 80）、top3 少 1 题（49 vs 50）、nDCG -0.4pp（0.2830 vs 0.2873），只有 MRR +1.2pp；延迟仍是 29 倍（P50）、71 倍（P95）。
+3. **Planner 的收益不可复现。** 同一配置两次运行差 1~4 题（81/50 与 80/46），根因是 `planner.py` 使用 `temperature=0.2`，每次拆出的子查询不同。因此单次 ±1 题不能作为「收益」或「损失」的证据。
+4. **对照组基线可复现。** 基线两次运行（0.769 / 0.3343 / 0.4285 / 0.2873）完全一致，说明索引与环境无漂移，上述差异来自 LLM 随机性而非环境波动。
+
+### 14.5 结论
+
+- 证据循环的「不重排、不收口」缺陷已修复，**该修复应保留**（它把明显负收益拉回到噪声级持平，并显著降低 P95）。
+- 但整条「Planner + 证据循环」链路**仍无可靠净收益**：命中类指标略低于基线，延迟高出一个数量级以上。**建议线上默认关闭**，或仅在第 13.7 节的改造完成后再评估。
+- 同一口径下，**远程重排的性价比高一个数量级**：MRR 0.5314（相对基线 +10pp），P50 仅增加约 389 ms（661 ms）；而 Planner + 循环花 8.3 秒只换来噪声级的指标变化。后续优化资源应优先投向重排与排序，而非查询理解层。
+- 对图谱路线的启示：瓶颈在「找到了但排不对」（首位命中仅 31/104），而非查询理解。因此应先修排序与召回，再考虑图谱；直接上 graph-first 路由缺乏依据（详见关于图谱设计的讨论）。
+
+### 14.6 产物与复现
+
+- 评测产物：`backend/eval-results/chunk500-k20-norerank-fixloop-20261209/`、`chunk500-k20-planner-fixloop-20261209/`、`chunk500-k20-planner-loop-fixloop-20261209/`
+- 修复前对照：`chunk500-k20-planner-loop-20261209/`
+- 复现（Planner + 循环，修复后）：
+
+```bash
+APP_ENV=production .venv-eval/bin/python -m eval.cli retrieve \
+  --format golden \
+  --dataset eval_work/public-datasets/detectiveqa-zh-retrieval-15books-chunk500.json \
+  --strategies dense+bm25 --k 10 --retrieval-top-k 20 --fused-top-n 20 --final-top-n 10 \
+  --rerank none --planner llm --evidence-loop on \
+  --embedding-profile bdecf2e4-a379-4771-b771-2a1c5cb4df9a \
+  --work-dir eval_work/detectiveqa-zh-retrieval-15books-chunk500 \
+  --output eval-results/chunk500-k20-planner-loop-fixloop-20261209
+```
+
 

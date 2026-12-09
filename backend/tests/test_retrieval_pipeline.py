@@ -454,3 +454,41 @@ class TestActiveRetrieversInjectedIntoPlanner:
 
         assert pack.hits == []
         dense.retrieve.assert_not_awaited()
+
+
+class TestEvidenceLoopRefinement:
+    """补充检索后的证据必须重新进入与首轮一致的重排和收口。"""
+
+    @pytest.mark.asyncio
+    async def test_supplementary_hits_are_reranked_and_capped(self):
+        dense = _retriever("dense")
+        dense.retrieve = AsyncMock(side_effect=[[_hit(1, 0)], [_hit(1, 1)]])
+        plan = QueryPlan(sub_queries=["q"], strategies=["dense"])
+        reranker = MagicMock()
+        reranker._llm = MagicMock()
+        rerank_calls = []
+
+        async def rerank(question, hits):
+            rerank_calls.append((question, list(hits)))
+            # 补充轮反转顺序：若结果真按第二轮重排收口，补充命中应排第一。
+            return list(hits) if len(rerank_calls) == 1 else list(reversed(hits))
+
+        reranker.rerank = AsyncMock(side_effect=rerank)
+        pipeline = HybridRetrievalPipeline(
+            retrievers={"dense": dense},
+            planner=_planner(plan),
+            reranker=reranker,
+            top_k=5,
+            fused_top_n=5,
+            final_top_n=1,
+            max_iterations=2,
+        )
+        pipeline._agent._llm = _FakeEvidenceLLM()
+
+        pack = await pipeline.retrieve("原始问题", [1])
+
+        assert reranker.rerank.await_count == 2
+        assert rerank_calls[1][0] == "原始问题"
+        assert len(rerank_calls[1][1]) == 2
+        assert len(pack.hits) == 1
+        assert pack.hits[0].chunk_index == 1

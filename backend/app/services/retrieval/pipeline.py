@@ -95,6 +95,7 @@ class HybridRetrievalPipeline:
         if agent is None:
             agent = EvidenceAgent(
                 retrieve_fn=self._run_hybrid_queries,
+                refine_fn=self._refine_evidence,
                 max_iterations=max_iterations,
             )
         self._agent = agent
@@ -132,6 +133,13 @@ class HybridRetrievalPipeline:
         if self._agent._llm is None:
             self._agent._llm = self._resolve_llm()
         return self._agent
+
+    async def _refine_evidence(
+        self, question: str, hits: List[RetrievalHit]
+    ) -> List[RetrievalHit]:
+        """补充检索后复用首轮重排器，并执行相同的最终条数收口。"""
+        reranked = await self._llm_reranker().rerank(question, hits)
+        return reranked[: self._final_top_n]
 
     async def _safe_retrieve(
         self,
