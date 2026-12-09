@@ -100,10 +100,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     retrieve.add_argument(
         "--planner",
-        choices=["static", "llm"],
+        choices=["static", "llm", "rules"],
         default="static",
         help="查询规划：static=原问题单查询（默认，历史口径）；"
-        "llm=真实 QueryPlanner（需数据库默认模型配置）",
+        "llm=真实 QueryPlanner（需数据库默认模型配置）；"
+        "rules=规则化正交维度分解（#88，零 LLM 调用）",
     )
     retrieve.add_argument(
         "--evidence-loop",
@@ -518,6 +519,10 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
         from app.services.retrieval.planner import QueryPlanner
 
         planner = QueryPlanner()
+    elif args.planner == "rules":
+        from app.services.retrieval.rule_planner import RulePlanner
+
+        planner = RulePlanner()
     try:
         results = await evaluate_dataset(
             dataset,
