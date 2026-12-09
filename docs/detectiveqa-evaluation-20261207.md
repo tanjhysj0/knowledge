@@ -14,6 +14,7 @@
 | v2 | 2026-12-08 | 第 10 节 | P0–P2 检索参数与融合调整的分段实测 | 只有 bm25 降权真正提分（hit@10 0.298→0.375）；预算放到 20 段后 hit@20=0.442；邻域扩展被数据否决 |
 | v3 | 2026-12-08 | 第 11 节 | 评测补上重排环节 + 接入 cross-encoder 的三组 A/B | 重排把首位命中题从 6 道提到 19 道（MRR 翻倍）；候选池 20→50 再提召回；CPU 推理延迟是落地瓶颈 |
 | v4 | 2026-12-08 | 第 12 节 | 索引粒度对齐线上（500 字块）重评 | **推翻第 7 节的严重性判断**：块化后 hit@10 从 0.375 升到 0.769、MRR 从 0.125 升到 0.429，且无需重排；此前的低分主要是评测口径过严造成的 |
+| v5 | 2026-12-09 | 第 13 节 | 补齐评测口径：真实 Planner + 证据循环 A/B | **推翻第 12.6 节的乐观预期**：Planner 只多命中 1 题而延迟 ×9，叠加证据循环后 top3/MRR/nDCG 全面下降；线上默认的「Planner + 循环」跑不过 dense+bm25 基线 |
 
 ## 1. 目的与结论
 
@@ -338,3 +339,72 @@ CPU（Apple Silicon，强制 CPU 规避 MPS 崩溃）实测：2 对推理 0.23 s
 - 数据集：`eval_work/public-datasets/detectiveqa-zh-retrieval-15books-chunk500.json`（3,423 块 / 104 题 / 523 条 qrels）
 - 评测产物：`backend/eval-results/chunk500-k20-norerank-20261208/`、`chunk500-k20-ce-20261208/`
 - 复现：`python3 -m eval.detectiveqa --lang zh --mode retrieval --novel-ids 203,198,209,27,118,137,241,252,121,124,126,128,134,136,140 --chunk-chars 500`
+
+---
+
+## 13. 补齐评测口径：真实 Planner 与证据循环（2026-12-09）
+
+### 13.1 目的
+
+承接第 12.6 节遗留的 P0-1。此前评测用 `StaticQueryPlanner`（原问题单查询）和 `NoOpEvidenceAgent`（不迭代），而线上 v1 实际是「真实 Planner 拆子查询 + 证据循环补充检索」。本节把这两个环节纳入评测口径，回答一个此前无法验证的问题：**它们到底带来收益还是负收益。**
+
+### 13.2 前置条件（本轮已满足）
+
+- 数据库默认模型配置 `deepseek-flash` 实测可调用（最小探活返回「可用」），不再是占位值。
+- 评测进程不会自动 hydrate 运行时模型单例，故新增 `_ensure_llm_ready()`：读取数据库默认 profile → 解密密钥 → 写入运行时单例 → 一次真实探活；缺失或探活失败直接终止，**不允许静默退化为无 LLM**。
+
+### 13.3 新增评测能力
+
+- `eval/cli.py retrieve` 新增 `--planner {static,llm}` 与 `--evidence-loop {off,on}`，默认 `static` / `off`，历史口径完全不变。
+- `eval/runner.py` 的 `build_eval_pipeline` 支持注入真实 `QueryPlanner`；`evidence_loop=True` 时不注入 `NoOpEvidenceAgent`，由管线自建 `EvidenceAgent` 并绑定自身并行检索入口，保证补充检索走同一套逻辑。
+- 新增 `tests/test_eval_planner_agent.py`（7 条），覆盖默认口径不变、真实 planner 注入、证据循环绑定、CLI 参数解析、缺配置时明确失败、运行时单例 hydrate。
+
+### 13.4 结果
+
+同一 104 题、`chunk500` 索引、`dense+bm25`、`k=10`、`retrieval_top_k=20`、`fused_top_n=20`、`final_top_n=10`、无重排。
+
+| 配置 | hit@10 | 首位命中题 | top3 命中题 | R@10 | MRR@10 | nDCG@10 | P50 | P99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 无 Planner / 无循环（基线） | 0.769 | 31/104 | 50/104 | 0.3343 | **0.4285** | **0.2873** | **272 ms** | — |
+| Planner only | 0.779 | 32/104 | 50/104 | 0.3314 | 0.4397 | 0.2769 | 2476 ms | 7122 ms |
+| Planner + 证据循环 | **0.788** | 31/104 | 48/104 | 0.3365 | 0.3970 | 0.2727 | 9928 ms | 63666 ms |
+
+### 13.5 分析
+
+1. **Planner 单独开启：收益与成本严重不匹配。** hit@10 从 0.769 升到 0.779（80→81 题），MRR +1.1pp，但 nDCG **-1.0pp**、R@10 -0.3pp，P50 从 272 ms 涨到 2476 ms（×9）。子查询合并把个别正确答案提前（首位命中 +1），同时引入更多跨子查询噪声，稀释了排序精度。
+2. **叠加证据循环后，排序质量全面下降。** top3 命中从 50 降到 48，MRR 从 0.4397 降到 0.3970（相对 Planner only **-4.3pp**），nDCG 继续下降。原因是补充检索的命中**不经过重排、也不受 `final_top_n` 收口**（`agent.py` 的合并逻辑直接 merge 未重排的原始 RRF 结果），等于往已排序榜单里塞入未筛选的低分块。
+3. **延迟不可进线上。** P50 9.9 s、P99 63.7 s、单题最高 68.2 s、104 题总耗时 23.5 分钟。P99 63 秒意味着线上会有一分钟级的等待。
+4. **换更小的规划模型解决不了这个问题。** `deepseek-flash` 本身已是轻量档，这 2.2 秒主要是网络往返而非推理；换模型只能压缩延迟，无法让 MRR / nDCG 的下降回正。
+
+### 13.6 对前述结论的推翻与修正
+
+- **推翻第 12.6 节「方案 A（开 planner + 证据循环）推荐」的乐观预期。** 方案本身可行且已执行，但实测证明这两个环节在当前语料上是负收益，不应默认开启。
+- **强化第 12 节结论**：「块级 + 无重排」不仅是最优性价比配置，而且在这些题上比叠加 Planner / 证据循环的整套线上链路更好。
+- 本节首次把「线上默认配置」与「基线」放到同一口径下比较，此前的第 10~12 节均未覆盖 Planner 与证据循环。
+
+### 13.7 结论与建议
+
+1. **证据循环默认关闭。** 若要保留，必须先修两处：补充命中必须经过重排；最终证据包必须重新按 `final_top_n` 收口。
+2. **Planner 默认关闭**，或改为规则化 query 扩展（实体/关键词组合），避免为 1 题收益付出 9 倍延迟。
+3. **六路辅助检索仍未纳入评测。** 评测语料是 passage 级单 chunk：`ChapterAnchor` 无章节标题可抽，`EntityAnchor` 受「全书出现 ≥2 次」阈值限制会全灭，`EventAnchor` / `GraphEntity` 需为 3,423 块跑 LLM 抽取。这属于下一阶段，需先给实体抽取加可调的频次阈值。
+4. 综合判断：**线上 v1 的默认链路（六路 + Planner + 循环）在本批数据上跑不过 `dense+bm25` 基线**，这是本轮补齐口径后暴露出的最大风险。
+
+### 13.8 产物与复现
+
+- 评测产物：`backend/eval-results/chunk500-k20-planner-20261209/`、`backend/eval-results/chunk500-k20-planner-loop-20261209/`
+- 基线：`backend/eval-results/chunk500-k20-norerank-20261208/`
+- 复现（Planner only）：
+
+```bash
+APP_ENV=production .venv-eval/bin/python -m eval.cli retrieve \
+  --format golden \
+  --dataset eval_work/public-datasets/detectiveqa-zh-retrieval-15books-chunk500.json \
+  --strategies dense+bm25 --k 10 --retrieval-top-k 20 --fused-top-n 20 --final-top-n 10 \
+  --rerank none --planner llm --evidence-loop off \
+  --embedding-profile bdecf2e4-a379-4771-b771-2a1c5cb4df9a \
+  --work-dir eval_work/detectiveqa-zh-retrieval-15books-chunk500 \
+  --output eval-results/chunk500-k20-planner-20261209
+```
+
+  证据循环把 `--evidence-loop off` 换成 `on` 即可。
+

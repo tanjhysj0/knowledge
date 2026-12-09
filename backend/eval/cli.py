@@ -99,6 +99,20 @@ def build_parser() -> argparse.ArgumentParser:
         "remote=数据库默认远程重排配置",
     )
     retrieve.add_argument(
+        "--planner",
+        choices=["static", "llm"],
+        default="static",
+        help="查询规划：static=原问题单查询（默认，历史口径）；"
+        "llm=真实 QueryPlanner（需数据库默认模型配置）",
+    )
+    retrieve.add_argument(
+        "--evidence-loop",
+        choices=["off", "on"],
+        default="off",
+        help="证据循环：off=不补充检索（默认，历史口径）；"
+        "on=真实 EvidenceAgent 循环（需数据库默认模型配置）",
+    )
+    retrieve.add_argument(
         "--query-timeout-sec",
         type=float,
         default=30.0,
@@ -306,6 +320,74 @@ async def _resolve_scope_document_ids(
         return [int(row) for row in result.scalars().all()]
 
 
+async def _load_default_model_profile() -> Optional[dict]:
+    """读取业务库默认模型配置并解密密钥；无默认配置返回 ``None``。"""
+    from sqlalchemy import select
+
+    from app.core.database import get_session_maker
+    from app.models.model_profile import ModelProfile
+    from app.services import secret_store
+
+    session_maker = get_session_maker()
+    async with session_maker() as db:
+        result = await db.execute(
+            select(ModelProfile).where(ModelProfile.is_default.is_(True))
+        )
+        profile = result.scalars().first()
+        if profile is None:
+            return None
+        api_key = await secret_store.get_secret(db, profile.secret_ref)
+    return {
+        "name": profile.name,
+        "base_url": profile.base_url,
+        "model": profile.model,
+        "api_key": api_key or "",
+    }
+
+
+async def _preflight_llm() -> None:
+    """用当前运行时模型做一次最小调用，确认评测真的走到了 LLM。"""
+    from app.services.llm import get_llm_provider
+
+    await asyncio.wait_for(
+        get_llm_provider(None).chat(
+            messages=[{"role": "user", "content": "只回复两个字：可用"}],
+            temperature=0.0,
+        ),
+        timeout=60,
+    )
+
+
+async def _ensure_llm_ready() -> None:
+    """加载数据库默认模型并探活；缺失或不可用直接终止，避免静默退化。"""
+    profile = await _load_default_model_profile()
+    if profile is None:
+        raise SystemExit(
+            "--planner llm / --evidence-loop on 需要数据库中的默认模型配置"
+        )
+    if not profile.get("api_key"):
+        raise SystemExit("默认模型配置缺少可用密钥，无法评测 LLM 环节")
+
+    from app.services.runtime_config import RuntimeModelConfig, set_runtime_model
+
+    set_runtime_model(
+        RuntimeModelConfig(
+            provider_type="openai",
+            base_url=profile.get("base_url") or "",
+            model_name=profile.get("model") or "",
+            api_key=profile["api_key"],
+        )
+    )
+    print(
+        f"评测 LLM 配置: name={profile.get('name')} "
+        f"base_url={profile.get('base_url')} model={profile.get('model')}"
+    )
+    try:
+        await _preflight_llm()
+    except Exception as exc:  # noqa: BLE001 — 探活失败必须终止评测
+        raise SystemExit(f"默认模型配置探活失败，评测无法继续: {exc}") from exc
+
+
 async def _load_reranker(kind: str):
     """按评测参数构造重排器；远程缺配置时停止，避免误跑成无重排。"""
     if kind == "llm":
@@ -414,6 +496,15 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
 
     document_ids = await _resolve_scope_document_ids(args.scope, ingest)
     reranker = await _load_reranker(args.rerank)
+    # 规划/证据循环都要真实 LLM；先探活再跑，避免整批静默退化。
+    evidence_loop = args.evidence_loop == "on"
+    planner = None
+    if args.planner == "llm" or evidence_loop:
+        await _ensure_llm_ready()
+    if args.planner == "llm":
+        from app.services.retrieval.planner import QueryPlanner
+
+        planner = QueryPlanner()
     try:
         results = await evaluate_dataset(
             dataset,
@@ -422,6 +513,8 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
             strategy_sets,
             args.k,
             reranker=reranker,
+            planner=planner,
+            evidence_loop=evidence_loop,
             retrieval_top_k=args.retrieval_top_k,
             fused_top_n=args.fused_top_n,
             final_top_n=args.final_top_n,
@@ -460,6 +553,8 @@ async def _run_retrieve(args: argparse.Namespace) -> None:
             "fused_top_n": args.fused_top_n or args.k,
             "final_top_n": args.final_top_n or settings.retrieval_final_top_n,
             "rerank": args.rerank,
+            "planner": args.planner,
+            "evidence_loop": args.evidence_loop,
             "query_timeout_sec": args.query_timeout_sec,
             "warmup": args.warmup,
             "limit_queries": args.limit_queries,

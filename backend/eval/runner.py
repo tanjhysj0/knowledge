@@ -125,11 +125,20 @@ def build_eval_pipeline(
     fused_top_n: int,
     final_top_n: Optional[int] = None,
     reranker: Optional[object] = None,
+    planner: Optional[object] = None,
+    evidence_loop: bool = False,
 ) -> HybridRetrievalPipeline:
     """组装评测专用管线（默认不调用 LLM）。
 
     ``reranker`` 缺省为直通（保留 RRF 融合顺序）；传入真实重排器即可评测
     重排环节对检索指标的影响。
+
+    ``planner`` 缺省为 :class:`StaticQueryPlanner`（原问题单查询，历史口径）；
+    传入真实 ``QueryPlanner`` 即评测查询规划环节。
+
+    ``evidence_loop`` 为 ``True`` 时不注入空代理，让管线按线上逻辑自建
+    :class:`~app.services.retrieval.agent.EvidenceAgent`（补充检索复用管线
+    自身的并行检索入口），从而评测证据循环。
     """
     names = list(dict.fromkeys(strategies))
     if not names:
@@ -141,9 +150,10 @@ def build_eval_pipeline(
             retriever.strict = True
     return HybridRetrievalPipeline(
         retrievers=selected,
-        planner=StaticQueryPlanner(names),
+        planner=planner if planner is not None else StaticQueryPlanner(names),
         reranker=reranker if reranker is not None else PassThroughReranker(),
-        agent=NoOpEvidenceAgent(),
+        # agent=None 时管线自建真实证据循环（绑定自身检索入口）。
+        agent=None if evidence_loop else NoOpEvidenceAgent(),
         top_k=top_k,
         fused_top_n=fused_top_n,
         final_top_n=final_top_n,
@@ -297,10 +307,16 @@ async def evaluate_dataset(  # noqa: PLR0913  多策略组合评测编排参数�
     fused_top_n: Optional[int] = None,
     final_top_n: Optional[int] = None,
     reranker: Optional[object] = None,
+    planner: Optional[object] = None,
+    evidence_loop: bool = False,
     timeout_sec: Optional[float] = None,
     warmup: int = 0,
 ) -> Dict[str, StrategyRun]:
-    """对多个策略组合分别跑检索并计算指标。"""
+    """对多个策略组合分别跑检索并计算指标。
+
+    ``planner`` / ``evidence_loop`` 透传给 :func:`build_eval_pipeline`，
+    用于把查询规划与证据循环纳入评测口径。
+    """
     if k <= 0:
         raise ValueError("k 必须为正整数")
     groups = [list(group) for group in strategy_sets if group]
@@ -330,6 +346,8 @@ async def evaluate_dataset(  # noqa: PLR0913  多策略组合评测编排参数�
             fused_top_n=fused,
             final_top_n=final,
             reranker=reranker,
+            planner=planner,
+            evidence_loop=evidence_loop,
         )
         started = time.perf_counter()
         run = await run_queries(
