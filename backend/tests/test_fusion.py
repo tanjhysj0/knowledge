@@ -129,6 +129,54 @@ class TestMergeHits:
         assert merge_hits([], []) == []
 
 
+class TestRRFMultiGranularityDedup:
+    """#89：多粒度 RRF 融合去重——不同粒度的同一 chunk 视为独立实体。"""
+
+    def _hit_g(self, doc_id, chunk, strategy, score=0.8, granularity="scene"):
+        return RetrievalHit(
+            document_id=doc_id, chunk_index=chunk, content="x",
+            score=score, strategy=strategy, granularity=granularity,
+        )
+
+    def test_different_granularity_not_deduped(self):
+        """段落级和场景级的同一 (1,0) 不互斥，分别保留。"""
+        groups = {
+            "dense": [
+                self._hit_g(1, 0, "dense", 0.9, "scene"),
+                self._hit_g(1, 0, "dense_paragraph", 0.8, "paragraph"),
+            ],
+        }
+        fused = rrf_fusion(groups, top_n=10)
+        keys = {(h.document_id, h.chunk_index, h.granularity) for h in fused}
+        assert len(keys) == 2
+        assert (1, 0, "scene") in keys
+        assert (1, 0, "paragraph") in keys
+
+    def test_same_granularity_still_deduped(self):
+        """同粒度的同一 chunk 仍被去重（分数累加）。"""
+        groups = {
+            "dense": [self._hit_g(1, 0, "dense", 0.9)],
+            "bm25": [self._hit_g(1, 0, "bm25", 0.7)],
+        }
+        fused = rrf_fusion(groups, top_n=10)
+        assert len(fused) == 1
+        # 两路分数累加
+        assert fused[0].score == pytest.approx(
+            1 / (RRF_K + 1) + 1 / (RRF_K + 1)
+        )
+
+    def test_mixed_granularities_in_fusion(self):
+        """场景 + 段落 + 摘要三路同时参与融合。"""
+        groups = {
+            "dense": [self._hit_g(1, 0, "dense", 0.9, "scene")],
+            "dense_paragraph": [self._hit_g(1, 0, "dense_paragraph", 0.8, "paragraph")],
+            "dense_summary": [self._hit_g(2, 0, "dense_summary", 0.7, "summary")],
+        }
+        fused = rrf_fusion(groups, top_n=10)
+        # 三个不同实体：scene(1,0) + paragraph(1,0) + summary(2,0)
+        assert len(fused) == 3
+
+
 class TestNormalizeScores:
     def test_normalizes_to_unit_range(self):
         hits = [_hit(1, 0, "dense", 0.01), _hit(2, 0, "dense", 0.02), _hit(3, 0, "dense", 0.04)]
