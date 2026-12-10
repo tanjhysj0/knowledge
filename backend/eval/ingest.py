@@ -379,6 +379,8 @@ async def _insert_indexes(
                 "chunk_index": 0,
                 "content": text,
                 "embedding": list(vector),
+                # #89：多粒度索引——从 corpus 条目读取粒度（默认 scene）。
+                "granularity": doc.granularity,
             }
             for document_id, text, vector in zip(document_ids, texts, vectors)
         ]
@@ -393,6 +395,8 @@ async def _insert_indexes(
                 "chunk_index": 0,
                 "content": text,
                 "tokens": tokens,
+                # #89：多粒度索引——从 corpus 条目读取粒度（默认 scene）。
+                "granularity": doc.granularity,
             }
             for document_id, text, tokens in zip(document_ids, texts, tokens_list)
         ]

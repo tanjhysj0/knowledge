@@ -17,11 +17,15 @@ _QRELS_CANDIDATES = (
 
 @dataclass(frozen=True)
 class CorpusDoc:
-    """评测语料中的一条 passage。"""
+    """评测语料中的一条 passage。
+
+    #89：``granularity`` 用于区分粒度（paragraph/scene/summary）。
+    """
 
     id: str
     text: str
     title: str = ""
+    granularity: str = "scene"
 
 
 @dataclass(frozen=True)
@@ -315,6 +319,8 @@ def load_golden_dataset(path: Path, name: Optional[str] = None) -> EvalDataset:
             id=_row_id(row, ("id", "_id", "doc_id"), kind="corpus"),
             text=_row_text(row, ("text", "content"), kind="corpus"),
             title=str(_first_value(row, ("title", "title_text")) or ""),
+            # #89：多粒度索引——从 corpus 条目读取粒度（默认 scene）。
+            granularity=str(row.get("granularity", "scene")),
         )
         for row in corpus_rows
     ]

@@ -18,6 +18,12 @@ from app.core.config import get_settings
 from app.services.retrieval import Retriever
 from app.services.retrieval.bm25 import BM25Retriever
 from app.services.retrieval.dense import DenseRetriever
+from app.services.retrieval.granularity import (
+    ParagraphBM25Retriever,
+    ParagraphDenseRetriever,
+    SummaryBM25Retriever,
+    SummaryDenseRetriever,
+)
 from app.services.retrieval.graph import GraphRetriever
 from app.services.retrieval.metadata import ChapterRetriever, EntityRetriever, EventRetriever
 
@@ -25,6 +31,7 @@ settings = get_settings()
 
 # 检索器实现集（新增检索器 = 在此登记 + 自描述 strategy/switch 名，
 # 公用模块 / planner / mock / 接入层零改动）。
+# #89：多粒度检索器追加在末尾，默认关闭，评测按需开启。
 _RETRIEVER_CLASSES: List[Type[Retriever]] = [
     DenseRetriever,
     BM25Retriever,
@@ -32,6 +39,11 @@ _RETRIEVER_CLASSES: List[Type[Retriever]] = [
     EventRetriever,
     ChapterRetriever,
     GraphRetriever,
+    # #89 多粒度索引（Paragraph/Summary 默认关闭，需显式开启开关）。
+    ParagraphDenseRetriever,
+    ParagraphBM25Retriever,
+    SummaryDenseRetriever,
+    SummaryBM25Retriever,
 ]
 
 

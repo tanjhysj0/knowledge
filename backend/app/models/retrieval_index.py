@@ -27,7 +27,11 @@ settings = get_settings()
 
 
 class Bm25Chunk(Base):
-    """BM25 分块：每 chunk 的 jieba 分词结果，检索时应用层算 BM25。"""
+    """BM25 分块：每 chunk 的 jieba 分词结果，检索时应用层算 BM25。
+
+    #89：增加 ``granularity`` 列区分粒度：paragraph（~200字段落）、
+    scene（~500字场景）、summary（~800字章节摘要）。
+    """
 
     __tablename__ = "bm25_chunks"
 
@@ -37,6 +41,8 @@ class Bm25Chunk(Base):
     content = Column(Text, nullable=False)
     # jieba.lcut 后的词序列；JSONB 让 SQLite 单测环境也能建表（JSON 类型兜底）。
     tokens = Column(JSONB().with_variant(JSON, "sqlite"), nullable=False)
+    # 粒度：paragraph / scene / summary（#89 多粒度索引）。
+    granularity = Column(String(16), nullable=False, default="scene", server_default="scene")
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -100,6 +106,9 @@ class VectorChunk(Base):
 
     ``embedding`` 为 pgvector 向量列；HNSW/COSINE 索引由 :func:`init_db`
     创建（模型索引定义无法表达 vector_cosine_ops 算子类）。
+
+    #89：增加 ``granularity`` 列区分粒度：paragraph（~200字段落）、
+    scene（~500字场景）、summary（~800字章节摘要）。
     """
 
     __tablename__ = "vector_chunks"
@@ -109,4 +118,25 @@ class VectorChunk(Base):
     chunk_index = Column(Integer, nullable=False)
     content = Column(Text, nullable=False)
     embedding = Column(Vector(settings.embedding_dim), nullable=False)
+    # 粒度：paragraph / scene / summary（#89 多粒度索引）。
+    granularity = Column(String(16), nullable=False, default="scene", server_default="scene")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ChapterSummary(Base):
+    """#89：章节摘要——LLM 生成的章节级别结构化摘要。
+
+    幂等策略：(document_id, chapter_no) 唯一约束，已存在则跳过。
+    chunk_index 对应 vector_chunks 中 granularity='summary' 的条目。
+    """
+
+    __tablename__ = "chapter_summaries"
+
+    id = Column(Integer, primary_key=True, index=True)
+    document_id = Column(Integer, nullable=False, index=True)
+    chapter_no = Column(Integer, nullable=False)
+    title = Column(String(255), nullable=False)
+    summary = Column(Text, nullable=False)
+    # 对应 vector_chunks 中 granularity='summary' 的 chunk_index。
+    chunk_index = Column(Integer, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)

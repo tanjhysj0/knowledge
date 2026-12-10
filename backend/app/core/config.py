@@ -60,6 +60,14 @@ class Settings(BaseSettings):
     retrieval_event_enabled: bool = True
     retrieval_chapter_enabled: bool = True
     retrieval_graph_enabled: bool = True
+    # #89 多粒度索引：段落级与章节摘要级检索器开关（默认关闭，需显式开启）。
+    retrieval_dense_paragraph_enabled: bool = False
+    retrieval_bm25_paragraph_enabled: bool = False
+    retrieval_dense_summary_enabled: bool = False
+    retrieval_bm25_summary_enabled: bool = False
+    # #89 多粒度索引的融合权重：段落级补充细节，章节摘要提供高层语义。
+    retrieval_paragraph_weight: float = 0.8
+    retrieval_summary_weight: float = 0.5
     # 各路检索 top_k；融合后取 top-N 进入证据包。
     # DetectiveQA 实测（104 题/15 本小说）：每路只取 5 时证据几乎进不了候选，
     # 单路 hit@5=0.202、hit@20=0.442，故每路召回深度取 20；融合后同样保留

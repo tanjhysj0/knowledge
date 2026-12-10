@@ -21,6 +21,7 @@ from sqlalchemy import (
     DateTime,
     Integer,
     MetaData,
+    String,
     Table,
     Text,
     create_engine,
@@ -136,8 +137,8 @@ class VectorStoreService:
     def _create_chunks_table(self, dim: int) -> None:
         """按 ``dim`` 动态建 ``vector_chunks`` 表 + HNSW/COSINE 索引。
 
-        列集合与 ORM :class:`VectorChunk` 保持一致（含 ``created_at``），
-        否则 ORM bulk insert 会引用不存在的列。
+        列集合与 ORM :class:`VectorChunk` 保持一致（含 ``created_at``
+        与 ``granularity``），否则 ORM bulk insert 会引用不存在的列。
         """
         table = Table(
             CHUNKS_TABLE,
@@ -147,6 +148,7 @@ class VectorStoreService:
             Column("chunk_index", Integer, nullable=False),
             Column("content", Text, nullable=False),
             Column(EMBEDDING_FIELD_NAME, Vector(dim), nullable=False),
+            Column("granularity", String(16), nullable=False, server_default="scene"),
             Column("created_at", DateTime, default=datetime.utcnow),
         )
         table.create(self.engine, checkfirst=True)
@@ -193,6 +195,7 @@ class VectorStoreService:
         document_id: int,
         chunks: List[str],
         embeddings: List[List[float]],
+        granularity: str = "scene",
     ) -> List[int]:
         """Insert document chunks with embeddings into PG ``vector_chunks``."""
         self._ensure_chunks_table()
@@ -203,6 +206,7 @@ class VectorStoreService:
                 "chunk_index": idx,
                 "content": chunk,
                 EMBEDDING_FIELD_NAME: embedding,
+                "granularity": granularity,
             }
             for idx, (chunk, embedding) in enumerate(zip(chunks, embeddings))
         ]
@@ -293,8 +297,12 @@ class VectorStoreService:
         query_embedding: List[float],
         limit: int = 5,
         document_ids: Optional[List[int]] = None,
+        granularity: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Search for similar chunks via pgvector COSINE similarity."""
+        """Search for similar chunks via pgvector COSINE similarity.
+
+        ``granularity`` 可选过滤粒度（paragraph/scene/summary）；None=不过滤（#89）。
+        """
         if not self._table_exists(CHUNKS_TABLE):
             return []
 
@@ -312,6 +320,9 @@ class VectorStoreService:
 
         if document_ids:
             stmt = stmt.where(VectorChunk.document_id.in_(document_ids))
+
+        if granularity is not None:
+            stmt = stmt.where(VectorChunk.granularity == granularity)
 
         stmt = stmt.limit(limit)
 

@@ -17,11 +17,17 @@ SCORE_THRESHOLD = 0.5
 
 
 class DenseRetriever:
-    """PG/pgvector dense 向量检索（策略名 ``dense``）。"""
+    """PG/pgvector dense 向量检索（策略名 ``dense``）。
+
+    #89：``_granularity`` 可选过滤粒度（paragraph/scene/summary）；
+    None 不过滤。子类通过覆写该类属性实现多粒度检索器。
+    """
 
     strategy = "dense"
     # #79：settings 开关字段名自描述（装配层按类属性过滤，无独立映射表）。
     switch = "retrieval_dense_enabled"
+    # #89：多粒度索引——子类覆写该属性以限定搜索粒度。
+    _granularity: Optional[str] = "scene"
 
     def __init__(
         self,
@@ -77,6 +83,7 @@ class DenseRetriever:
                 query_embedding=query_vectors[0],
                 limit=top_k,
                 document_ids=document_ids or None,
+                granularity=self._granularity,
             )
         except Exception:  # noqa: BLE001 — 线上降级，评测严格上抛
             if self.strict:
@@ -95,6 +102,7 @@ class DenseRetriever:
                     content=hit.get("content") or "",
                     score=float(similarity) if similarity is not None else 0.0,
                     strategy=self.strategy,
+                    granularity=self._granularity or "scene",
                 )
             )
         return hits

@@ -57,9 +57,11 @@ class TestDenseRetriever:
         assert hits[0].chunk_index == 2
         assert hits[0].content == "c2"
         assert hits[0].strategy == "dense"
+        assert hits[0].granularity == "scene"
         assert hits[0].score == 0.8
         store.search.assert_called_once_with(
-            query_embedding=[0.1, 0.2], limit=5, document_ids=[1]
+            query_embedding=[0.1, 0.2], limit=5, document_ids=[1],
+            granularity="scene",
         )
 
     @pytest.mark.asyncio

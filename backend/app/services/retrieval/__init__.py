@@ -23,6 +23,9 @@ class RetrievalHit:
     ``score`` 为检索器内部的相关性分数（越大越相关）；融合阶段按 rank
     重算，最终证据包里的 ``score`` 是 RRF 分数。``chapter`` 为章节线索
     （chapter/event 策略填充，其余策略可为空）。
+
+    #89：``granularity`` 区分粒度来源（paragraph/scene/summary），
+    用于多粒度索引的 RRF 去重键与结果分析。
     """
 
     document_id: int
@@ -31,6 +34,7 @@ class RetrievalHit:
     score: float
     strategy: str
     chapter: Optional[str] = None
+    granularity: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """序列化为字典，便于 SSE 事件与日志透出。"""
@@ -41,6 +45,7 @@ class RetrievalHit:
             "score": self.score,
             "strategy": self.strategy,
             "chapter": self.chapter,
+            "granularity": self.granularity,
         }
 
 

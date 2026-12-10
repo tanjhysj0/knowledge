@@ -9,6 +9,9 @@
 - 实体：jieba.posseg 词性标注提取 nr/ns/nz 专名（确定性，无需 LLM）。
 - 事件：LLM 抽取（复用 Provider 工厂）；LLM 未配置时直接跳过。
 - BM25：jieba 分词 tokens 落库（检索时应用层算分）。
+
+#89：新增段落切分（split_paragraphs）——将 ~500 字场景块切分为 ~200
+字段落级块，按双换行符边界切分，合并过短段落。
 """
 import logging
 import re
@@ -46,6 +49,87 @@ _EVENT_MARKER = "[EXTRACT_EVENTS]"
 # 中文数字映射（章节号解析）。
 _CN_DIGITS = {"零": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
               "六": 6, "七": 7, "八": 8, "九": 9, "十": 10, "百": 100, "千": 1000}
+
+# 段落切分：最小段落长度（字符数），低于此长度合并到相邻段落。
+_PARAGRAPH_MIN_LEN = 80
+# 段落切分：超过此长度时按句尾标点再切分。
+_PARAGRAPH_MAX_LEN = 400
+
+# 句尾标点（用于超长段落再切分）。
+_SENTENCE_ENDS_RE = re.compile(r"[。！？!?\n]")
+
+
+def split_paragraphs(chunk_text: str, min_len: int = _PARAGRAPH_MIN_LEN) -> List[str]:
+    """#89：按双换行符将 ~500 字场景块切分为 ~200 字段落级块。
+
+    - 按 ``\\n\\n`` 连续两个换行符作为段落边界
+    - 过短段落（< min_len 字）合并到相邻段落
+    - 单段超 400 字时在句尾标点处再切分
+    """
+    if not chunk_text or not chunk_text.strip():
+        return []
+
+    # Step 1: 按双换行符切分
+    parts = re.split(r"\n\s*\n", chunk_text.strip())
+    # 过滤纯空白段
+    parts = [p.strip() for p in parts if p.strip()]
+
+    if not parts:
+        return []
+
+    # Step 2: 合并过短段落
+    merged: List[str] = []
+    buf = ""
+    for part in parts:
+        if not buf:
+            buf = part
+        elif len(buf) < min_len:
+            # 当前缓冲区太短，合并下一个段落
+            buf = buf + "\n\n" + part
+        else:
+            merged.append(buf)
+            buf = part
+
+    # 最后一个缓冲区
+    if buf:
+        if merged and len(buf) < min_len:
+            # 最后一段太短，合并到上一段
+            merged[-1] = merged[-1] + "\n\n" + buf
+        else:
+            merged.append(buf)
+
+    # Step 3: 超长段落再切分
+    result: List[str] = []
+    for paragraph in merged:
+        if len(paragraph) <= _PARAGRAPH_MAX_LEN:
+            result.append(paragraph)
+        else:
+            result.extend(_split_long_paragraph(paragraph))
+
+    return result
+
+
+def _split_long_paragraph(text: str) -> List[str]:
+    """将超长段落按句尾标点切分为多个子段落。"""
+    sub_parts: List[str] = []
+    last_end = 0
+    for match in _SENTENCE_ENDS_RE.finditer(text):
+        end = match.end()
+        # 至少要有一定长度才切分
+        if end - last_end >= _PARAGRAPH_MIN_LEN:
+            sub_parts.append(text[last_end:end].strip())
+            last_end = end
+
+    # 剩余部分
+    if last_end < len(text):
+        remainder = text[last_end:].strip()
+        if remainder:
+            if sub_parts and len(remainder) < _PARAGRAPH_MIN_LEN:
+                sub_parts[-1] = sub_parts[-1] + remainder
+            else:
+                sub_parts.append(remainder)
+
+    return sub_parts or [text]
 
 
 def parse_chapter_number(raw: str) -> int:

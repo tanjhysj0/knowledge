@@ -18,7 +18,11 @@ _DEFAULT_WEIGHTS = {
 
 
 def _dedupe_key(hit: RetrievalHit) -> tuple:
-    return (hit.document_id, hit.chunk_index)
+    """#89：去重键包含粒度，不同粒度的同一 chunk 视为独立实体。
+
+    场景级命中与段落级命中代表不同粒度的证据，在 RRF 融合时各自贡献分数。
+    """
+    return (hit.document_id, hit.chunk_index, hit.granularity or "scene")
 
 
 def rrf_fusion(

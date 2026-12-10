@@ -52,11 +52,17 @@ def bm25_score(  # noqa: PLR0917  # 保留测试与调用方的位置参数评�
 
 
 class BM25Retriever:
-    """基于 ``bm25_chunks`` 表的 BM25 检索（策略名 ``bm25``）。"""
+    """基于 ``bm25_chunks`` 表的 BM25 检索（策略名 ``bm25``）。
+
+    #89：``_granularity`` 可选过滤粒度（paragraph/scene/summary）；
+    None 不过滤。子类通过覆写该类属性实现多粒度检索器。
+    """
 
     strategy = "bm25"
     # #79：settings 开关字段名自描述（装配层按类属性过滤，无独立映射表）。
     switch = "retrieval_bm25_enabled"
+    # #89：多粒度索引——子类覆写该属性以限定搜索粒度。
+    _granularity: Optional[str] = "scene"
 
     def __init__(
         self, session_factory: Optional[Any] = None, strict: bool = False
@@ -74,6 +80,9 @@ class BM25Retriever:
             stmt = select(Bm25Chunk)
             if document_ids:
                 stmt = stmt.where(Bm25Chunk.document_id.in_(document_ids))
+            # #89：多粒度索引——按粒度过滤（None 不过滤，兼容旧行为）。
+            if self._granularity is not None:
+                stmt = stmt.where(Bm25Chunk.granularity == self._granularity)
             result = await db.execute(stmt)
             return list(result.scalars().all())
 
@@ -145,6 +154,7 @@ class BM25Retriever:
                 content=chunk.content,
                 score=score,
                 strategy=self.strategy,
+                granularity=self._granularity or "scene",
             )
             for score, chunk in scored[:top_k]
         ]
